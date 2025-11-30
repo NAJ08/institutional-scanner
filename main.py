@@ -1218,27 +1218,58 @@ def run_backtest(ticker, duration_years, config):
                 if nifty_perf_55 != -1:  # Avoid division by zero
                     df.loc[current_date, 'RS_55'] = ((1 + stock_perf_55) / (1 + nifty_perf_55) - 1) * 100
         
-        # Enhanced buy signal - ALL scanner criteria must be met
-        rs_105_threshold = config.get('rs_105_threshold', 5)
-        rs_55_threshold = config.get('rs_55_threshold', 3)
+        # Get entry mode from config
+        entry_mode = config.get('entry_mode', 'Standard')
         
-        df['Buy_Signal'] = (
-            (df['Close'] > df['SMA_50']) &  # Trend: Above 50 SMA
-            (df['Close'] > df['SMA_200']) &  # Trend: Above 200 SMA
-            (df['RSI'] > config['rsi_threshold']) &  # Momentum
-            (df['RS_105'] > rs_105_threshold) &  # Strong relative strength (long term)
-            (df['RS_55'] > rs_55_threshold)  # Strong relative strength (mid term)
-        )
+        # Define buy signals based on entry mode
+        trend_filter = (df['Close'] > df['SMA_50']) & (df['Close'] > df['SMA_200'])
         
-        # Sell signal: trailing Supertrend
-        df['Sell_Signal'] = df['Close'] < df['Supertrend']
+        if entry_mode == 'Strict':
+            # ALL criteria must be met
+            df['Buy_Signal'] = (
+                trend_filter &
+                (df['RSI'] > config['rsi_threshold']) &
+                (df['RS_105'] > rs_105_threshold) &
+                (df['RS_55'] > rs_55_threshold)
+            )
+            
+        elif entry_mode == 'Standard':
+            # Trend + RSI + (RS105 OR RS55) - RECOMMENDED DEFAULT
+            rs_filter = (df['RS_105'] > rs_105_threshold) | (df['RS_55'] > rs_55_threshold)
+            df['Buy_Signal'] = (
+                trend_filter &
+                (df['RSI'] > config['rsi_threshold']) &
+                rs_filter
+            )
+            
+        else:  # Relaxed
+            # Trend + (RSI OR any RS)
+            momentum_or_rs = (df['RSI'] > config['rsi_threshold']) | (df['RS_105'] > rs_105_threshold) | (df['RS_55'] > rs_55_threshold)
+            df['Buy_Signal'] = trend_filter & momentum_or_rs
         
-        # Simulate trades
+        
+        # FIXED: Proper Supertrend exit - use direction change, not price crossover
+        # Exit when Supertrend direction flips from bullish (1) to bearish (-1)
+        # This is a proper trailing stop that only exits on trend reversal
+        df['Supertrend_Flip'] = (df['Supertrend_Direction'] == -1) & (df['Supertrend_Direction'].shift(1) == 1)
+        df['Sell_Signal'] = df['Supertrend_Flip']
+        
+        # Simulate trades with re-entry capability
         trades = []
         position = None
+        cooldown_days = config.get('reentry_cooldown', 3)
+        last_exit_date = None
         
         for idx, row in df.iterrows():
-            if position is None and row['Buy_Signal']:
+            # Check cooldown period for re-entry
+            can_enter = True
+            if last_exit_date is not None:
+                days_since_exit = (idx - last_exit_date).days
+                if days_since_exit < cooldown_days:
+                    can_enter = False
+            
+            # Entry logic
+            if position is None and row['Buy_Signal'] and can_enter:
                 position = {
                     'Entry_Date': idx,
                     'Entry_Price': row['Close'],
@@ -1246,6 +1277,7 @@ def run_backtest(ticker, duration_years, config):
                     'Entry_RS_105': row['RS_105'],
                     'Entry_RS_55': row['RS_55']
                 }
+            # Exit logic
             elif position is not None and row['Sell_Signal']:
                 exit_price = row['Close']
                 pnl_pct = ((exit_price - position['Entry_Price']) / position['Entry_Price']) * 100
@@ -1262,10 +1294,23 @@ def run_backtest(ticker, duration_years, config):
                     'Days': days_held,
                     'PnL_%': round(pnl_pct, 2)
                 })
+                
+                last_exit_date = idx
                 position = None
         
         # Display results
         st.markdown("### 📊 Strategy Performance")
+        
+        # Determine strategy description based on mode
+        rs_105_threshold = config.get('rs_105_threshold', 5)
+        rs_55_threshold = config.get('rs_55_threshold', 3)
+        
+        if entry_mode == 'Strict':
+            strategy_desc = f"Strict: ALL criteria (Trend + RSI>{config['rsi_threshold']} + RS105>{rs_105_threshold} + RS55>{rs_55_threshold})"
+        elif entry_mode == 'Standard':
+            strategy_desc = f"Standard: Trend + RSI>{config['rsi_threshold']} + (RS105>{rs_105_threshold} OR RS55>{rs_55_threshold})"
+        else:
+            strategy_desc = f"Relaxed: Trend + (RSI>{config['rsi_threshold']} OR RS>thresholds)"
         
         col1, col2, col3, col4 = st.columns(4)
         
@@ -1275,21 +1320,21 @@ def run_backtest(ticker, duration_years, config):
             win_rate = len([t for t in trades if t['PnL_%'] > 0]) / len(trades) * 100
             avg_days = sum([t['Days'] for t in trades]) / len(trades)
             
-            col1.metric("Total Return %", f"{round(total_return, 2)}%")
-            col2.metric("Avg. Return per Trade", f"{round(avg_return, 2)}%")
-            col3.metric("Win Rate", f"{round(win_rate, 1)}%")
-            col4.metric("Avg. Days Held", f"{round(avg_days, 1)}")
+            col1.metric("Trades", len(trades))
+            col2.metric("Total Return", f"{round(total_return, 2)}%")
+            col3.metric("Avg Return/Trade", f"{round(avg_return, 2)}%")
+            col4.metric("Win Rate", f"{round(win_rate, 1)}%")
             
-            st.info(f"✅ **Strategy Details:** Buy when ALL criteria met (Trend + RSI > {config['rsi_threshold']} + RS105 > {rs_105_threshold} + RS55 > {rs_55_threshold}). Sell on Supertrend break.")
+            st.info(f"✅ **{strategy_desc}** | Re-entry cooldown: {cooldown_days} days | Avg Days Held: {round(avg_days, 1)}")
             
             # Trade log
             st.subheader("📋 Trade Log with Entry Conditions")
             trades_df = pd.DataFrame(trades)
             st.dataframe(trades_df, use_container_width=True)
         else:
-            st.warning("⚠️ No trades generated. Try lowering thresholds or different timeframe.")
-            col1.metric("Total Return %", "0%")
-            col2.metric("Trades", "0")
+            st.warning("⚠️ No trades generated. Try: (1) Different entry mode, (2) Lower RS thresholds, (3) Longer timeframe")
+            col1.metric("Trades", "0")
+            col2.metric("Total Return", "0%")
         
         # Chart
         st.subheader("📊 Price vs Supertrend")
@@ -1362,9 +1407,18 @@ def main():
     
     inst_threshold = st.sidebar.slider("Institutional Holding % Threshold", 5.0, 30.0, 15.0, 0.5)
     
-    st.sidebar.markdown("### 🎯 Backtest Criteria Thresholds")
+    st.sidebar.markdown("### 🎯 Backtest Configuration")
     rs_105_threshold = st.sidebar.slider("RS 105 Threshold (Backtest)", 0, 15, 5, 1)
     rs_55_threshold = st.sidebar.slider("RS 55 Threshold (Backtest)", 0, 10, 3, 1)
+    
+    entry_mode = st.sidebar.radio(
+        "Entry Mode",
+        ["Standard", "Strict", "Relaxed"],
+        index=0,
+        help="Standard: Trend + RSI + (RS105 OR RS55) | Strict: ALL criteria | Relaxed: Trend + (RSI OR RS)"
+    )
+    
+    reentry_cooldown = st.sidebar.slider("Re-entry Cooldown (Days)", 1, 10, 3, help="Days to wait before re-entering after exit")
     
     # Store config
     config = {
@@ -1377,7 +1431,9 @@ def main():
         'rs_short_period': rs_short_period,
         'inst_threshold': inst_threshold,
         'rs_105_threshold': rs_105_threshold,
-        'rs_55_threshold': rs_55_threshold
+        'rs_55_threshold': rs_55_threshold,
+        'entry_mode': entry_mode,
+        'reentry_cooldown': reentry_cooldown
     }
     
     st.sidebar.markdown("---")
