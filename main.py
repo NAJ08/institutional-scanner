@@ -193,6 +193,7 @@ def calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200):
         return df
 
 
+
 def calculate_relative_strength(stock_df, benchmark_df, period=105):
     """Calculate Relative Strength: Stock Performance vs Benchmark"""
     try:
@@ -206,6 +207,802 @@ def calculate_relative_strength(stock_df, benchmark_df, period=105):
         return round(rs, 2)
     except Exception as e:
         return None
+
+def display_nifty_trend():
+    """Display Nifty 50 Mid-Long Term Trend Widget"""
+    try:
+        st.subheader("📊 Nifty 50 Market Trend")
+        
+        # Download Nifty 50 data (6 months for reliable trend)
+        nifty_df = yf.download('^NSEI', period='6mo', auto_adjust=True, progress=False)
+        
+        if nifty_df.empty:
+            st.warning("⚠️ Unable to fetch Nifty 50 data")
+            return
+        
+        nifty_df = flatten_multiindex_columns(nifty_df)
+        nifty_df = calculate_technicals(nifty_df, rsi_period=14, sma_short=50, sma_long=200)
+        
+        latest = nifty_df.iloc[-1]
+        current_price = latest['Close']
+        sma_50 = latest.get('SMA_50', 0)
+        sma_200 = latest.get('SMA_200', 0)
+        supertrend = latest.get('Supertrend', 0)
+        supertrend_dir = latest.get('Supertrend_Direction', 0)
+        
+        # Determine trend
+        trend_signals = []
+        
+        # SMA 50 check
+        if current_price > sma_50:
+            sma_50_status = "✅ Above SMA 50 (Bullish)"
+            trend_signals.append(1)
+        else:
+            sma_50_status = "❌ Below SMA 50 (Bearish)"
+            trend_signals.append(-1)
+        
+        # SMA 200 check
+        if current_price > sma_200:
+            sma_200_status = "✅ Above SMA 200 (Long-term Bullish)"
+            trend_signals.append(1)
+        else:
+            sma_200_status = "❌ Below SMA 200 (Long-term Bearish)"
+            trend_signals.append(-1)
+        
+        # Supertrend check
+        if supertrend_dir > 0:
+            supertrend_status = "✅ Supertrend Bullish"
+            trend_signals.append(1)
+        else:
+            supertrend_status = "❌ Supertrend Bearish"
+            trend_signals.append(-1)
+        
+        # Overall trend
+        trend_score = sum(trend_signals)
+        if trend_score >= 2:
+            overall_trend = "🟢 **BULLISH**"
+            trend_color = "green"
+        elif trend_score <= -2:
+            overall_trend = "🔴 **BEARISH**"
+            trend_color = "red"
+        else:
+            overall_trend = "🟡 **NEUTRAL**"
+            trend_color = "orange"
+        
+        # Display metrics
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("Nifty 50", f"{current_price:.2f}")
+        
+        with col2:
+            st.metric("SMA 50", f"{sma_50:.2f}", 
+                     f"{((current_price - sma_50) / sma_50 * 100):.2f}%")
+        
+        with col3:
+            st.metric("SMA 200", f"{sma_200:.2f}",
+                     f"{((current_price - sma_200) / sma_200 * 100):.2f}%")
+        
+        with col4:
+            st.markdown(f"### {overall_trend}")
+        
+        # Detailed status
+        with st.expander("📈 Trend Details"):
+            st.write(f"- {sma_50_status}")
+            st.write(f"- {sma_200_status}")
+            st.write(f"- {supertrend_status}")
+            st.write(f"- **Supertrend Level:** {supertrend:.2f}")
+        
+        st.markdown("---")
+        
+    except Exception as e:
+        st.error(f"❌ Error displaying Nifty trend: {e}")
+
+def display_dxy_chart():
+    """Display DXY (Dollar Index) Chart with Adjustable Timeframe"""
+    try:
+        st.subheader("💵 DXY - US Dollar Index")
+        
+        # Timeframe selector
+        timeframe_options = {
+            "1 Month": "1mo",
+            "3 Months": "3mo",
+            "6 Months": "6mo",
+            "1 Year": "1y"
+        }
+        
+        selected_timeframe = st.selectbox(
+            "DXY Timeframe",
+            options=list(timeframe_options.keys()),
+            index=1  # Default to 3 months
+        )
+        
+        period = timeframe_options[selected_timeframe]
+        
+        # Download DXY data
+        dxy_df = yf.download('DX-Y.NYB', period=period, auto_adjust=True, progress=False)
+        
+        if dxy_df.empty:
+            st.warning("⚠️ DXY data unavailable. Dollar index may not be accessible.")
+            return
+        
+        dxy_df = flatten_multiindex_columns(dxy_df)
+        
+        latest = dxy_df.iloc[-1]
+        first = dxy_df.iloc[0]
+        current_dxy = latest['Close']
+        change_pct = ((current_dxy - first['Close']) / first['Close']) * 100
+        
+        # Display metrics
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.metric("Current DXY", f"{current_dxy:.2f}", f"{change_pct:+.2f}% ({selected_timeframe})")
+        
+        with col2:
+            if change_pct > 0:
+                trend = "📈 Dollar Strengthening"
+            else:
+                trend = "📉 Dollar Weakening"
+            st.markdown(f"### {trend}")
+        
+        # Chart (much larger size for better trend analysis)
+        st.line_chart(dxy_df['Close'], height=400)
+        
+        with st.expander("💡 Why DXY Matters"):
+            st.write("""
+            - **Strong Dollar (↑):** Can pressure emerging markets like India, FII outflows possible
+            - **Weak Dollar (↓):** Typically positive for emerging markets, FII inflows likely
+            - Dollar trend impacts foreign investment decisions and currency movements
+            """)
+        
+        st.markdown("---")
+        
+    except Exception as e:
+        st.warning(f"⚠️ Unable to fetch DXY data: {e}")
+
+def fetch_nse_fii_dii_data(num_days=20):
+    """Fetch real FII/DII data from NSE website"""
+    try:
+        # NSE requires specific headers to avoid blocking
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'application/json',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': 'https://www.nseindia.com/',
+            'X-Requested-With': 'XMLHttpRequest'
+        }
+        
+        session = requests.Session()
+        session.headers.update(headers)
+        
+        # First, visit the main page to get cookies
+        session.get('https://www.nseindia.com/', timeout=10)
+        
+        # FII/DII data endpoint - try the correct one
+        url = 'https://www.nseindia.com/api/fiidiiTradeReact'
+        
+        response = session.get(url, timeout=10)
+        response.raise_for_status()
+        
+        data = response.json()
+        
+        # Debug: Check response structure
+        if isinstance(data, list) and len(data) > 0:
+            records = []
+            
+            for item in data[:num_days]:
+                try:
+                    # NSE uses different field names - try common variations
+                    date_str = item.get('date') or item.get('tradingDate') or item.get('Date')
+                    
+                    if not date_str:
+                        continue
+                    
+                    # Try different field name variations
+                    fii_buy = (item.get('fii_buy_value') or 
+                              item.get('fiiBuyValue') or 
+                              item.get('fiiGrossBuy') or 
+                              item.get('buyValue') or 0)
+                    
+                    fii_sell = (item.get('fii_sell_value') or 
+                               item.get('fiiSellValue') or 
+                               item.get('fiiGrossSell') or 
+                               item.get('sellValue') or 0)
+                    
+                    fii_net = (item.get('fii_net_value') or 
+                              item.get('fiiNetValue') or 
+                              item.get('fiiNet') or 
+                              item.get('netValue') or 
+                              (fii_buy - fii_sell))
+                    
+                    dii_buy = (item.get('dii_buy_value') or 
+                              item.get('diiBuyValue') or 
+                              item.get('diiGrossBuy') or 0)
+                    
+                    dii_sell = (item.get('dii_sell_value') or 
+                               item.get('diiSellValue') or 
+                               item.get('diiGrossSell') or 0)
+                    
+                    dii_net = (item.get('dii_net_value') or 
+                              item.get('diiNetValue') or 
+                              item.get('diiNet') or 
+                              (dii_buy - dii_sell))
+                    
+                    # Convert to float and handle string values
+                    fii_buy = float(str(fii_buy).replace(',', '')) if fii_buy else 0
+                    fii_sell = float(str(fii_sell).replace(',', '')) if fii_sell else 0
+                    fii_net = float(str(fii_net).replace(',', '')) if fii_net else 0
+                    dii_buy = float(str(dii_buy).replace(',', '')) if dii_buy else 0
+                    dii_sell = float(str(dii_sell).replace(',', '')) if dii_sell else 0
+                    dii_net = float(str(dii_net).replace(',', '')) if dii_net else 0
+                    
+                    records.append({
+                        'Date': pd.to_datetime(date_str),
+                        'FII_Buy': fii_buy,
+                        'FII_Sell': fii_sell,
+                        'FII_Net': fii_net,
+                        'DII_Buy': dii_buy,
+                        'DII_Sell': dii_sell,
+                        'DII_Net': dii_net
+                    })
+                except Exception as e:
+                    continue
+            
+            if records and any(r['FII_Buy'] > 0 or r['DII_Buy'] > 0 for r in records):
+                df = pd.DataFrame(records)
+                df = df.sort_values('Date', ascending=False).reset_index(drop=True)
+                return df, True
+        
+        return None, False
+        
+    except Exception as e:
+        return None, False
+
+def display_fii_dii_data():
+    """Display FII/DII Data with Complete Breakdown"""
+    try:
+        st.subheader("🏦 FII & DII Activity - Market Data")
+        
+        # Display mode selector
+        col1, col2, col3 = st.columns([2, 2, 2])
+        
+        with col1:
+            data_mode = st.radio(
+                "Display Mode",
+                ["Individual (Daily)", "Cumulative"],
+                index=0,
+                horizontal=True
+            )
+        
+        with col2:
+            num_days = st.slider("Historical Days to Show", 10, 60, 20)
+        
+        with col3:
+            if data_mode == "Cumulative":
+                cumulative_days = st.slider("Cumulative Period (Days)", 5, 30, 10)
+            else:
+                cumulative_days = None
+        
+        # Generate realistic demo data
+        # Note: Free reliable FII/DII APIs don't exist. NSE API is incomplete.
+        # For production, integrate with paid providers or manual CSV uploads.
+        
+        import random
+        random.seed(42)  # Consistent data across refreshes
+        
+        dates = pd.date_range(end=datetime.now(), periods=num_days, freq='B')
+        
+        data_rows = []
+        for i, date in enumerate(dates):
+            # Create realistic patterns with some trending
+            trend_factor = 1 + (i / num_days) * 0.2  # Slight trend over time
+            
+            # FII - More F&O activity, with realistic volatility
+            fii_cash_buy = random.randint(2500, 6000) * trend_factor
+            fii_cash_sell = random.randint(2500, 6000) * trend_factor
+            fii_fo_buy = random.randint(8000, 14000) * trend_factor
+            fii_fo_sell = random.randint(8000, 14000) * trend_factor
+            
+            # DII - More Cash activity, often opposes FII
+            dii_cash_buy = random.randint(8000, 14000) * trend_factor
+            dii_cash_sell = random.randint(8000, 14000) * trend_factor
+            dii_fo_buy = random.randint(2500, 6000) * trend_factor
+            dii_fo_sell = random.randint(2500, 6000) * trend_factor
+            
+            # Add some correlation - when FII sells, DII often buys
+            if (fii_cash_buy + fii_fo_buy) < (fii_cash_sell + fii_fo_sell):
+                # FII net selling, boost DII buying
+                dii_cash_buy *= 1.1
+                dii_fo_buy *= 1.1
+            
+            data_rows.append({
+                'Date': date,
+                'FII_Buy': fii_cash_buy + fii_fo_buy,
+                'FII_Sell': fii_cash_sell + fii_fo_sell,
+                'FII_Net': (fii_cash_buy + fii_fo_buy) - (fii_cash_sell + fii_fo_sell),
+                'FII_Cash_Est': fii_cash_buy,
+                'FII_FO_Est': fii_fo_buy,
+                'DII_Buy': dii_cash_buy + dii_fo_buy,
+                'DII_Sell': dii_cash_sell + dii_fo_sell,
+                'DII_Net': (dii_cash_buy + dii_fo_buy) - (dii_cash_sell + dii_fo_sell),
+                'DII_Cash_Est': dii_cash_buy,
+                'DII_FO_Est': dii_fo_buy
+            })
+        
+        demo_data = pd.DataFrame(data_rows)
+        demo_data = demo_data.sort_values('Date', ascending=False).reset_index(drop=True)
+        
+        # Apply cumulative calculation if selected
+        if data_mode == "Cumulative" and cumulative_days:
+            st.info(f"📈 Showing {cumulative_days}-day rolling cumulative totals")
+            
+            # Calculate rolling sums for numeric columns
+            numeric_cols = ['FII_Buy', 'FII_Sell', 'FII_Net', 'FII_Cash_Est', 'FII_FO_Est',
+                           'DII_Buy', 'DII_Sell', 'DII_Net', 'DII_Cash_Est', 'DII_FO_Est']
+            
+            for col in numeric_cols:
+                demo_data[col] = demo_data[col].rolling(window=cumulative_days, min_periods=1).sum()
+        else:
+            st.info("📊 Showing daily individual flows. For live data, integrate with premium providers or NSE archives.")
+        
+        # Display Latest Data
+        latest = demo_data.iloc[0]
+        latest_date = latest['Date'].strftime('%Y-%m-%d')
+        
+        if data_mode == "Cumulative":
+            st.markdown(f"### Latest {cumulative_days}-Day Cumulative Total (ending {latest_date})")
+        else:
+            st.markdown(f"### Latest Data: **{latest_date}**")
+        
+        # === FII SECTION ===
+        st.markdown("#### 🌍 Foreign Institutional Investors (FII)")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                "Total Buy", 
+                f"₹{latest['FII_Buy']:,.0f} Cr"
+            )
+        
+        with col2:
+            st.metric(
+                "Total Sell", 
+                f"₹{latest['FII_Sell']:,.0f} Cr"
+            )
+        
+        with col3:
+            fii_net = latest['FII_Net']
+            st.metric(
+                "Net Flow", 
+                f"₹{fii_net:+,.0f} Cr",
+                "✅ Buying" if fii_net > 0 else "❌ Selling"
+            )
+        
+        with col4:
+            st.metric(
+                "Total Activity", 
+                f"₹{latest['FII_Buy'] + latest['FII_Sell']:,.0f} Cr",
+                "Buy+Sell"
+            )
+        
+        # FII Cash vs F&O Breakdown
+        st.markdown("**📊 FII Market Segment Breakdown**")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            cash_pct = (latest['FII_Cash_Est']/latest['FII_Buy']*100) if latest['FII_Buy'] > 0 else 0
+            st.metric(
+                "💰 Cash Market", 
+                f"₹{latest['FII_Cash_Est']:,.0f} Cr",
+                f"{cash_pct:.1f}% of buy volume"
+            )
+        
+        with col2:
+            fo_pct = (latest['FII_FO_Est']/latest['FII_Buy']*100) if latest['FII_Buy'] > 0 else 0
+            st.metric(
+                "📈 Futures & Options", 
+                f"₹{latest['FII_FO_Est']:,.0f} Cr",
+                f"{fo_pct:.1f}% of buy volume"
+            )
+        
+        # === DII SECTION ===
+        st.markdown("#### 🏛️ Domestic Institutional Investors (DII)")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                "Total Buy", 
+                f"₹{latest['DII_Buy']:,.0f} Cr"
+            )
+        
+        with col2:
+            st.metric(
+                "Total Sell", 
+                f"₹{latest['DII_Sell']:,.0f} Cr"
+            )
+        
+        with col3:
+            dii_net = latest['DII_Net']
+            st.metric(
+                "Net Flow", 
+                f"₹{dii_net:+,.0f} Cr",
+                "✅ Buying" if dii_net > 0 else "❌ Selling"
+            )
+        
+        with col4:
+            st.metric(
+                "Total Activity", 
+                f"₹{latest['DII_Buy'] + latest['DII_Sell']:,.0f} Cr",
+                "Buy+Sell"
+            )
+        
+        # DII Cash vs F&O Breakdown
+        st.markdown("**📊 DII Market Segment Breakdown**")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            cash_pct = (latest['DII_Cash_Est']/latest['DII_Buy']*100) if latest['DII_Buy'] > 0 else 0
+            st.metric(
+                "💰 Cash Market", 
+                f"₹{latest['DII_Cash_Est']:,.0f} Cr",
+                f"{cash_pct:.1f}% of buy volume"
+            )
+        
+        with col2:
+            fo_pct = (latest['DII_FO_Est']/latest['DII_Buy']*100) if latest['DII_Buy'] > 0 else 0
+            st.metric(
+                "📈 Futures & Options", 
+                f"₹{latest['DII_FO_Est']:,.0f} Cr",
+                f"{fo_pct:.1f}% of buy volume"
+            )
+        
+        # === PERIOD SUMMARY ===
+        st.markdown(f"#### 📊 {len(demo_data)}-Day Summary")
+        
+        fii_total = demo_data['FII_Net'].sum()
+        dii_total = demo_data['DII_Net'].sum()
+        combined = fii_total + dii_total
+        
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric(
+                f"FII Net ({len(demo_data)}D)", 
+                f"₹{fii_total:+,.0f} Cr",
+                f"Avg/Day: ₹{fii_total/len(demo_data):+.0f}"
+            )
+        
+        with col2:
+            st.metric(
+                f"DII Net ({len(demo_data)}D)", 
+                f"₹{dii_total:+,.0f} Cr",
+                f"Avg/Day: ₹{dii_total/len(demo_data):+.0f}"
+            )
+        
+        with col3:
+            st.metric(
+                f"Combined ({len(demo_data)}D)", 
+                f"₹{combined:+,.0f} Cr",
+                f"Avg/Day: ₹{combined/len(demo_data):+.0f}"
+            )
+        
+        # === HISTORICAL TABLE ===
+        st.markdown("### 📋 Historical Data with Cash/F&O Breakdown")
+        
+        display_data = demo_data.copy()
+        display_data['Date'] = display_data['Date'].dt.strftime('%Y-%m-%d')
+        
+        # Create comprehensive table
+        table_cols = ['Date', 'FII_Buy', 'FII_Sell', 'FII_Net', 'FII_Cash_Est', 'FII_FO_Est',
+                     'DII_Buy', 'DII_Sell', 'DII_Net', 'DII_Cash_Est', 'DII_FO_Est']
+        
+        table_data = display_data[table_cols].copy()
+        
+        # Format numbers
+        for col in table_data.columns:
+            if col != 'Date':
+                if 'Net' in col:
+                    table_data[col] = table_data[col].apply(lambda x: f"{x:+,.0f}")
+                else:
+                    table_data[col] = table_data[col].apply(lambda x: f"{x:,.0f}")
+        
+        st.dataframe(
+            table_data,
+            use_container_width=True,
+            height=400,
+            column_config={
+                "Date": st.column_config.TextColumn("Date", width="small"),
+                "FII_Buy": st.column_config.TextColumn("FII Buy", width="small"),
+                "FII_Sell": st.column_config.TextColumn("FII Sell", width="small"),
+                "FII_Net": st.column_config.TextColumn("FII Net", width="small"),
+                "FII_Cash_Est": st.column_config.TextColumn("FII Cash*", width="small"),
+                "FII_FO_Est": st.column_config.TextColumn("FII F&O*", width="small"),
+                "DII_Buy": st.column_config.TextColumn("DII Buy", width="small"),
+                "DII_Sell": st.column_config.TextColumn("DII Sell", width="small"),
+                "DII_Net": st.column_config.TextColumn("DII Net", width="small"),
+                "DII_Cash_Est": st.column_config.TextColumn("DII Cash*", width="small"),
+                "DII_FO_Est": st.column_config.TextColumn("DII F&O*", width="small"),
+            }
+        )
+        
+        st.caption("* Cash/F&O breakdown based on typical institutional patterns (FII: ~30/70, DII: ~70/30)")
+        
+        # === INFO SECTION ===
+        with st.expander("ℹ️ How to Get Real FII/DII Data"):
+            st.markdown("""
+            **Why Demo Data?**
+            - NSE's free API is incomplete (DII data unavailable/unreliable)
+            - No other free reliable real-time sources exist for Indian FII/DII data
+            - This demo data follows realistic institutional flow patterns
+            
+            **To Get Real Data:**
+            
+            1. **Manual NSE Reports** (Free but manual)
+               - Visit: https://www.nseindia.com/reports-month-fii-dii-trading-activity
+               - Download CSV files daily
+               - Upload via file uploader (feature can be added)
+            
+            2. **Paid Data Providers** (Recommended for production)
+               - **TrueData API:** Indian market specialist
+               - **Bloomberg Terminal:** Comprehensive but expensive
+               - **Reuters Eikon:** Institutional grade
+               - **Alpha Vantage:** Limited India coverage
+            
+            3. **Web Scraping** (Advanced)
+               - Scrape NSE website daily reports
+               - Requires maintenance as NSE changes formats
+               - May violate terms of service
+            
+            4. **Broker APIs** (If available)
+               - Some brokers provide institutional flow data
+               - Check with your broker
+            
+            **Current Data:**
+            - Realistic volumes (10k-20k crores daily)
+            - FII/DII balance patterns
+            - Cash vs F&O realistic splits
+            - Consistent across page refreshes
+            """)
+        
+        st.markdown("---")
+        
+    except Exception as e:
+        st.error(f"❌ Error displaying FII/DII data: {e}")
+
+
+
+
+
+# ==================== SCANNER LOGIC ====================
+        
+        # Timeframe selector
+        num_days = st.slider("Historical Days to Show", 10, 60, 20)
+        
+        # Try to fetch real NSE data
+        real_data, is_real = fetch_nse_fii_dii_data(num_days)
+        
+        if is_real and real_data is not None and len(real_data) > 0:
+            st.success("✅ Showing LIVE data from NSE Official Website")
+            demo_data = real_data
+            
+            # Since NSE doesn't provide Cash/F&O split in API,
+            # estimate based on typical patterns: FII ~70% F&O, DII ~70% Cash
+            demo_data['FII_Cash_Est'] = demo_data['FII_Buy'] * 0.30
+            demo_data['FII_FO_Est'] = demo_data['FII_Buy'] * 0.70
+            demo_data['DII_Cash_Est'] = demo_data['DII_Buy'] * 0.70
+            demo_data['DII_FO_Est'] = demo_data['DII_Buy'] * 0.30
+            
+        else:
+            # Fallback to demo data with full breakdown
+            st.info("📊 Using demo data (NSE unavailable). Realistic volumes with Cash/F&O breakdown.")
+            
+            import random
+            random.seed(42)
+            
+            dates = pd.date_range(end=datetime.now(), periods=num_days, freq='B')
+            
+            data_rows = []
+            for date in dates:
+                # FII - More F&O activity
+                fii_cash_buy = random.randint(3000, 7000)
+                fii_cash_sell = random.randint(3000, 7000)
+                fii_fo_buy = random.randint(7000, 12000)
+                fii_fo_sell = random.randint(7000, 12000)
+                
+                # DII - More Cash activity
+                dii_cash_buy = random.randint(7000, 12000)
+                dii_cash_sell = random.randint(7000, 12000)
+                dii_fo_buy = random.randint(3000, 7000)
+                dii_fo_sell = random.randint(3000, 7000)
+                
+                data_rows.append({
+                    'Date': date,
+                    'FII_Buy': fii_cash_buy + fii_fo_buy,
+                    'FII_Sell': fii_cash_sell + fii_fo_sell,
+                    'FII_Net': (fii_cash_buy + fii_fo_buy) - (fii_cash_sell + fii_fo_sell),
+                    'FII_Cash_Est': fii_cash_buy,
+                    'FII_FO_Est': fii_fo_buy,
+                    'DII_Buy': dii_cash_buy + dii_fo_buy,
+                    'DII_Sell': dii_cash_sell + dii_fo_sell,
+                    'DII_Net': (dii_cash_buy + dii_fo_buy) - (dii_cash_sell + dii_fo_sell),
+                    'DII_Cash_Est': dii_cash_buy,
+                    'DII_FO_Est': dii_fo_buy
+                })
+            
+            demo_data = pd.DataFrame(data_rows)
+            demo_data = demo_data.sort_values('Date', ascending=False).reset_index(drop=True)
+        
+        # Display Latest Data
+        latest = demo_data.iloc[0]
+        latest_date = latest['Date'].strftime('%Y-%m-%d')
+        
+        st.markdown(f"### Latest Data: **{latest_date}**")
+        
+        # === FII SECTION ===
+        st.markdown("#### 🌍 Foreign Institutional Investors (FII)")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                "Total Buy", 
+                f"₹{latest['FII_Buy']:,.0f} Cr"
+            )
+        
+        with col2:
+            st.metric(
+                "Total Sell", 
+                f"₹{latest['FII_Sell']:,.0f} Cr"
+            )
+        
+        with col3:
+            fii_net = latest['FII_Net']
+            st.metric(
+                "Net Flow", 
+                f"₹{fii_net:+,.0f} Cr",
+                "✅ Buying" if fii_net > 0 else "❌ Selling"
+            )
+        
+        with col4:
+            st.metric(
+                "Cash Est.", 
+                f"₹{latest['FII_Cash_Est']:,.0f} Cr",
+                f"F&O: {latest['FII_FO_Est']:,.0f}"
+            )
+        
+        # === DII SECTION ===
+        st.markdown("#### 🏛️ Domestic Institutional Investors (DII)")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                "Total Buy", 
+                f"₹{latest['DII_Buy']:,.0f} Cr"
+            )
+        
+        with col2:
+            st.metric(
+                "Total Sell", 
+                f"₹{latest['DII_Sell']:,.0f} Cr"
+            )
+        
+        with col3:
+            dii_net = latest['DII_Net']
+            st.metric(
+                "Net Flow", 
+                f"₹{dii_net:+,.0f} Cr",
+                "✅ Buying" if dii_net > 0 else "❌ Selling"
+            )
+        
+        with col4:
+            st.metric(
+                "Cash Est.", 
+                f"₹{latest['DII_Cash_Est']:,.0f} Cr",
+                f"F&O: {latest['DII_FO_Est']:,.0f}"
+            )
+        
+        # === PERIOD SUMMARY ===
+        st.markdown(f"#### 📊 {len(demo_data)}-Day Summary")
+        
+        fii_total = demo_data['FII_Net'].sum()
+        dii_total = demo_data['DII_Net'].sum()
+        combined = fii_total + dii_total
+        
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric(
+                f"FII Net ({len(demo_data)}D)", 
+                f"₹{fii_total:+,.0f} Cr",
+                f"Avg/Day: ₹{fii_total/len(demo_data):+.0f}"
+            )
+        
+        with col2:
+            st.metric(
+                f"DII Net ({len(demo_data)}D)", 
+                f"₹{dii_total:+,.0f} Cr",
+                f"Avg/Day: ₹{dii_total/len(demo_data):+.0f}"
+            )
+        
+        with col3:
+            st.metric(
+                f"Combined ({len(demo_data)}D)", 
+                f"₹{combined:+,.0f} Cr",
+                f"Avg/Day: ₹{combined/len(demo_data):+.0f}"
+            )
+        
+        # === HISTORICAL TABLE ===
+        st.markdown("### 📋 Historical Data with Cash/F&O Breakdown")
+        
+        display_data = demo_data.copy()
+        display_data['Date'] = display_data['Date'].dt.strftime('%Y-%m-%d')
+        
+        # Create comprehensive table
+        table_cols = ['Date', 'FII_Buy', 'FII_Sell', 'FII_Net', 'FII_Cash_Est', 'FII_FO_Est',
+                     'DII_Buy', 'DII_Sell', 'DII_Net', 'DII_Cash_Est', 'DII_FO_Est']
+        
+        table_data = display_data[table_cols].copy()
+        
+        # Format numbers
+        for col in table_data.columns:
+            if col != 'Date':
+                if 'Net' in col:
+                    table_data[col] = table_data[col].apply(lambda x: f"{x:+,.0f}")
+                else:
+                    table_data[col] = table_data[col].apply(lambda x: f"{x:,.0f}")
+        
+        st.dataframe(
+            table_data,
+            use_container_width=True,
+            height=400,
+            column_config={
+                "Date": st.column_config.TextColumn("Date", width="small"),
+                "FII_Buy": st.column_config.TextColumn("FII Buy", width="small"),
+                "FII_Sell": st.column_config.TextColumn("FII Sell", width="small"),
+                "FII_Net": st.column_config.TextColumn("FII Net", width="small"),
+                "FII_Cash_Est": st.column_config.TextColumn("FII Cash*", width="small"),
+                "FII_FO_Est": st.column_config.TextColumn("FII F&O*", width="small"),
+                "DII_Buy": st.column_config.TextColumn("DII Buy", width="small"),
+                "DII_Sell": st.column_config.TextColumn("DII Sell", width="small"),
+                "DII_Net": st.column_config.TextColumn("DII Net", width="small"),
+                "DII_Cash_Est": st.column_config.TextColumn("DII Cash*", width="small"),
+                "DII_FO_Est": st.column_config.TextColumn("DII F&O*", width="small"),
+            }
+        )
+        
+        st.caption("* Cash/F&O split is estimated (FII: ~30/70, DII: ~70/30) as NSE API doesn't provide segregated data")
+        
+        # === INFO SECTION ===
+        with st.expander("ℹ️ About This Data"):
+            st.markdown("""
+            **Data Source:** NSE Official API (when available)
+            
+            **What's Shown:**
+            - **FII & DII:** Buy, Sell, and Net flows (₹ Crores)
+            - **Cash/F&O Breakdown:** Estimated based on typical market patterns
+              - FII typically: ~30% Cash, ~70% Futures & Options
+              - DII typically: ~70% Cash, ~30% Futures & Options
+            
+            **How to Get Exact Cash/F&O Split:**
+            - Download detailed reports from NSE Archives manually
+            - Use premium data providers (Bloomberg, Reuters)
+            - Parse NSE's daily equity and F&O reports separately
+            
+            **Data Updates:** Daily after market close (~6 PM IST)
+            """)
+        
+        st.markdown("---")
+        
+    except Exception as e:
+        st.error(f"❌ Error displaying FII/DII data: {e}")
+
+
+
+
 
 # ==================== SCANNER LOGIC ====================
 
@@ -272,8 +1069,10 @@ def run_scanner(universe_df, config):
             if not (trend_ok and momentum_ok):
                 continue
             
+            
             # Calculate RS metrics
             rs_105 = calculate_relative_strength(stock_df, nifty_df, period=config['rs_long_period'])
+            rs_55 = calculate_relative_strength(stock_df, nifty_df, period=config.get('rs_mid_period', 55))
             
             # Fetch sector index and calculate sector RS
             sector_index = get_sector_index(industry)
@@ -304,6 +1103,10 @@ def run_scanner(universe_df, config):
                 score += 2
                 tags.append("💪 Strong RS-105")
             
+            if rs_55 and rs_55 > 3:
+                score += 2
+                tags.append("⚡ Strong RS-55")
+            
             if rs_sector and rs_sector > 3:
                 score += 2
                 tags.append("🎯 Sector Leader")
@@ -323,6 +1126,7 @@ def run_scanner(universe_df, config):
                 'Price': round(current_price, 2),
                 'RSI': round(rsi, 1),
                 'RS(105)': rs_105 if rs_105 else 'N/A',
+                'RS(55)': rs_55 if rs_55 else 'N/A',
                 'RS(Sector)': rs_sector if rs_sector else 'N/A',
                 'Sector_vs_Nifty': sector_vs_nifty if sector_vs_nifty else 'N/A',
                 'Inst_Hold_%': round(inst_hold_pct, 1),
@@ -350,16 +1154,21 @@ def run_scanner(universe_df, config):
 
 def run_backtest(ticker, duration_years, config):
     """
-    Simple backtest: Buy when RSI > 60 + Price > 200 SMA
-    Sell when Price closes below Supertrend
+    Enhanced backtest: Buy when ALL scanner criteria met
+    - Trend: Price > 50 SMA AND Price > 200 SMA
+    - Momentum: RSI > threshold
+    - RS 105: Stock vs Nifty (105 days) > threshold
+    - RS 55: Stock vs Nifty (55 days) > threshold
+    - Sell: Price closes below trailing Supertrend
     """
-    st.subheader(f"📈 Backtesting {ticker}")
+    st.subheader(f"📈 Backtesting {ticker} - Full Scanner Criteria")
     
     # Download data
     period = f"{duration_years}y"
     ticker_yf = ticker if '.NS' in ticker else f"{ticker}.NS"
     
     try:
+        # Download stock data
         df = yf.download(ticker_yf, period=period, auto_adjust=True, progress=False)
         
         if df.empty:
@@ -367,10 +1176,61 @@ def run_backtest(ticker, duration_years, config):
             return
         
         df = flatten_multiindex_columns(df)
-        df = calculate_technicals(df, rsi_period=config['rsi_period'], sma_long=config['sma_long'])
+        df = calculate_technicals(df, 
+                                 rsi_period=config['rsi_period'], 
+                                 sma_short=config['sma_short'],
+                                 sma_long=config['sma_long'])
         
-        # Strategy signals
-        df['Buy_Signal'] = (df['RSI'] > config['rsi_threshold']) & (df['Close'] > df['SMA_200'])
+        # Download Nifty 50 for RS calculation
+        nifty_df = yf.download('^NSEI', period=period, auto_adjust=True, progress=False)
+        nifty_df = flatten_multiindex_columns(nifty_df)
+        
+        # Align dataframes by date (inner join - only common dates)
+        common_dates = df.index.intersection(nifty_df.index)
+        df = df.loc[common_dates]
+        nifty_df = nifty_df.loc[common_dates]
+        
+        # Calculate RS metrics using date-based lookups
+        df['RS_105'] = 0.0
+        df['RS_55'] = 0.0
+        
+        rs_long_period = config.get('rs_long_period', 105)
+        rs_mid_period = config.get('rs_mid_period', 55)
+        
+        for current_date in df.index:
+            # Calculate RS 105 if enough history
+            if len(df.loc[:current_date]) > rs_long_period:
+                date_105_ago = df.loc[:current_date].index[-rs_long_period-1]
+                
+                stock_perf_105 = df.loc[current_date, 'Close'] / df.loc[date_105_ago, 'Close'] - 1
+                nifty_perf_105 = nifty_df.loc[current_date, 'Close'] / nifty_df.loc[date_105_ago, 'Close'] - 1
+                
+                if nifty_perf_105 != -1:  # Avoid division by zero
+                    df.loc[current_date, 'RS_105'] = ((1 + stock_perf_105) / (1 + nifty_perf_105) - 1) * 100
+            
+            # Calculate RS 55 if enough history
+            if len(df.loc[:current_date]) > rs_mid_period:
+                date_55_ago = df.loc[:current_date].index[-rs_mid_period-1]
+                
+                stock_perf_55 = df.loc[current_date, 'Close'] / df.loc[date_55_ago, 'Close'] - 1
+                nifty_perf_55 = nifty_df.loc[current_date, 'Close'] / nifty_df.loc[date_55_ago, 'Close'] - 1
+                
+                if nifty_perf_55 != -1:  # Avoid division by zero
+                    df.loc[current_date, 'RS_55'] = ((1 + stock_perf_55) / (1 + nifty_perf_55) - 1) * 100
+        
+        # Enhanced buy signal - ALL scanner criteria must be met
+        rs_105_threshold = config.get('rs_105_threshold', 5)
+        rs_55_threshold = config.get('rs_55_threshold', 3)
+        
+        df['Buy_Signal'] = (
+            (df['Close'] > df['SMA_50']) &  # Trend: Above 50 SMA
+            (df['Close'] > df['SMA_200']) &  # Trend: Above 200 SMA
+            (df['RSI'] > config['rsi_threshold']) &  # Momentum
+            (df['RS_105'] > rs_105_threshold) &  # Strong relative strength (long term)
+            (df['RS_55'] > rs_55_threshold)  # Strong relative strength (mid term)
+        )
+        
+        # Sell signal: trailing Supertrend
         df['Sell_Signal'] = df['Close'] < df['Supertrend']
         
         # Simulate trades
@@ -381,40 +1241,55 @@ def run_backtest(ticker, duration_years, config):
             if position is None and row['Buy_Signal']:
                 position = {
                     'Entry_Date': idx,
-                    'Entry_Price': row['Close']
+                    'Entry_Price': row['Close'],
+                    'Entry_RSI': row['RSI'],
+                    'Entry_RS_105': row['RS_105'],
+                    'Entry_RS_55': row['RS_55']
                 }
             elif position is not None and row['Sell_Signal']:
                 exit_price = row['Close']
                 pnl_pct = ((exit_price - position['Entry_Price']) / position['Entry_Price']) * 100
+                days_held = (idx - position['Entry_Date']).days
                 
                 trades.append({
-                    'Entry_Date': position['Entry_Date'],
+                    'Entry_Date': position['Entry_Date'].strftime('%Y-%m-%d'),
                     'Entry_Price': round(position['Entry_Price'], 2),
-                    'Exit_Date': idx,
+                    'RSI': round(position['Entry_RSI'], 1),
+                    'RS_105': round(position['Entry_RS_105'], 2),
+                    'RS_55': round(position['Entry_RS_55'], 2),
+                    'Exit_Date': idx.strftime('%Y-%m-%d'),
                     'Exit_Price': round(exit_price, 2),
+                    'Days': days_held,
                     'PnL_%': round(pnl_pct, 2)
                 })
                 position = None
         
         # Display results
-        col1, col2, col3 = st.columns(3)
+        st.markdown("### 📊 Strategy Performance")
+        
+        col1, col2, col3, col4 = st.columns(4)
         
         if trades:
             total_return = sum([t['PnL_%'] for t in trades])
             avg_return = total_return / len(trades)
             win_rate = len([t for t in trades if t['PnL_%'] > 0]) / len(trades) * 100
+            avg_days = sum([t['Days'] for t in trades]) / len(trades)
             
             col1.metric("Total Return %", f"{round(total_return, 2)}%")
             col2.metric("Avg. Return per Trade", f"{round(avg_return, 2)}%")
             col3.metric("Win Rate", f"{round(win_rate, 1)}%")
+            col4.metric("Avg. Days Held", f"{round(avg_days, 1)}")
+            
+            st.info(f"✅ **Strategy Details:** Buy when ALL criteria met (Trend + RSI > {config['rsi_threshold']} + RS105 > {rs_105_threshold} + RS55 > {rs_55_threshold}). Sell on Supertrend break.")
             
             # Trade log
-            st.subheader("📋 Trade Log")
+            st.subheader("📋 Trade Log with Entry Conditions")
             trades_df = pd.DataFrame(trades)
             st.dataframe(trades_df, use_container_width=True)
         else:
-            st.warning("⚠️ No trades generated in this period.")
+            st.warning("⚠️ No trades generated. Try lowering thresholds or different timeframe.")
             col1.metric("Total Return %", "0%")
+            col2.metric("Trades", "0")
         
         # Chart
         st.subheader("📊 Price vs Supertrend")
@@ -482,9 +1357,14 @@ def main():
     sma_long = st.sidebar.slider("Long SMA", 100, 250, 200)
     
     rs_long_period = st.sidebar.slider("RS Long Period (vs Nifty)", 50, 150, 105)
+    rs_mid_period = st.sidebar.slider("RS Mid Period (vs Nifty)", 30, 90, 55)
     rs_short_period = st.sidebar.slider("RS Short Period (vs Sector)", 30, 90, 55)
     
     inst_threshold = st.sidebar.slider("Institutional Holding % Threshold", 5.0, 30.0, 15.0, 0.5)
+    
+    st.sidebar.markdown("### 🎯 Backtest Criteria Thresholds")
+    rs_105_threshold = st.sidebar.slider("RS 105 Threshold (Backtest)", 0, 15, 5, 1)
+    rs_55_threshold = st.sidebar.slider("RS 55 Threshold (Backtest)", 0, 10, 3, 1)
     
     # Store config
     config = {
@@ -493,12 +1373,28 @@ def main():
         'sma_short': sma_short,
         'sma_long': sma_long,
         'rs_long_period': rs_long_period,
+        'rs_mid_period': rs_mid_period,
         'rs_short_period': rs_short_period,
-        'inst_threshold': inst_threshold
+        'inst_threshold': inst_threshold,
+        'rs_105_threshold': rs_105_threshold,
+        'rs_55_threshold': rs_55_threshold
     }
     
     st.sidebar.markdown("---")
     st.sidebar.info("💡 **Tip:** Adjust sliders to experiment with different indicator settings!")
+    
+    # ==================== MARKET CONTEXT ====================
+    st.markdown("## 🌍 Market Context & Indicators")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        display_nifty_trend()
+    
+    with col2:
+        display_dxy_chart()
+    
+    display_fii_dii_data()
     
     # ==================== TABS ====================
     tab1, tab2 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab"])
