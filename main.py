@@ -129,7 +129,11 @@ def calculate_sma(series, period):
     return series.rolling(window=period).mean()
 
 def calculate_supertrend(high, low, close, period=20, multiplier=2):
-    """Calculate Supertrend indicator"""
+    """
+    Calculate Supertrend indicator matching TradingView implementation
+    period = ATR period (default 20)
+    multiplier = ATR multiplier/factor (default 2)
+    """
     # ATR calculation
     tr1 = high - low
     tr2 = abs(high - close.shift())
@@ -139,28 +143,63 @@ def calculate_supertrend(high, low, close, period=20, multiplier=2):
     
     # Basic bands
     hl_avg = (high + low) / 2
-    upper_band = hl_avg + (multiplier * atr)
-    lower_band = hl_avg - (multiplier * atr)
+    upper_basic_band = hl_avg + (multiplier * atr)
+    lower_basic_band = hl_avg - (multiplier * atr)
     
-    # Supertrend calculation
+    # Initialize final bands
+    final_upper_band = pd.Series(index=close.index, dtype=float)
+    final_lower_band = pd.Series(index=close.index, dtype=float)
     supertrend = pd.Series(index=close.index, dtype=float)
     direction = pd.Series(index=close.index, dtype=float)
     
     for i in range(period, len(close)):
+        # Final Upper Band
         if i == period:
-            supertrend.iloc[i] = upper_band.iloc[i] if close.iloc[i] <= hl_avg.iloc[i] else lower_band.iloc[i]
-            direction.iloc[i] = -1 if close.iloc[i] <= hl_avg.iloc[i] else 1
+            final_upper_band.iloc[i] = upper_basic_band.iloc[i]
         else:
-            # Update supertrend based on previous values
-            if close.iloc[i] > supertrend.iloc[i-1]:
-                supertrend.iloc[i] = lower_band.iloc[i]
-                direction.iloc[i] = 1
-            elif close.iloc[i] < supertrend.iloc[i-1]:
-                supertrend.iloc[i] = upper_band.iloc[i]
-                direction.iloc[i] = -1
+            if upper_basic_band.iloc[i] < final_upper_band.iloc[i-1] or close.iloc[i-1] > final_upper_band.iloc[i-1]:
+                final_upper_band.iloc[i] = upper_basic_band.iloc[i]
             else:
-                supertrend.iloc[i] = supertrend.iloc[i-1]
-                direction.iloc[i] = direction.iloc[i-1]
+                final_upper_band.iloc[i] = final_upper_band.iloc[i-1]
+        
+        # Final Lower Band
+        if i == period:
+            final_lower_band.iloc[i] = lower_basic_band.iloc[i]
+        else:
+            if lower_basic_band.iloc[i] > final_lower_band.iloc[i-1] or close.iloc[i-1] < final_lower_band.iloc[i-1]:
+                final_lower_band.iloc[i] = lower_basic_band.iloc[i]
+            else:
+                final_lower_band.iloc[i] = final_lower_band.iloc[i-1]
+        
+        # Supertrend and Direction
+        if i == period:
+            # Initial direction
+            if close.iloc[i] <= final_upper_band.iloc[i]:
+                supertrend.iloc[i] = final_upper_band.iloc[i]
+                direction.iloc[i] = -1  # Downtrend
+            else:
+                supertrend.iloc[i] = final_lower_band.iloc[i]
+                direction.iloc[i] = 1  # Uptrend
+        else:
+            # Continuation logic
+            if supertrend.iloc[i-1] == final_upper_band.iloc[i-1]:
+                # Was in downtrend
+                if close.iloc[i] <= final_upper_band.iloc[i]:
+                    supertrend.iloc[i] = final_upper_band.iloc[i]
+                    direction.iloc[i] = -1
+                else:
+                    # Flip to uptrend
+                    supertrend.iloc[i] = final_lower_band.iloc[i]
+                    direction.iloc[i] = 1
+            else:
+                # Was in uptrend
+                if close.iloc[i] >= final_lower_band.iloc[i]:
+                    supertrend.iloc[i] = final_lower_band.iloc[i]
+                    direction.iloc[i] = 1
+                else:
+                    # Flip to downtrend
+                    supertrend.iloc[i] = final_upper_band.iloc[i]
+                    direction.iloc[i] = -1
     
     return supertrend, direction
 
@@ -1218,8 +1257,11 @@ def run_backtest(ticker, duration_years, config):
                 if nifty_perf_55 != -1:  # Avoid division by zero
                     df.loc[current_date, 'RS_55'] = ((1 + stock_perf_55) / (1 + nifty_perf_55) - 1) * 100
         
-        # Get entry mode from config
+        
+        # Get entry mode and thresholds from config
         entry_mode = config.get('entry_mode', 'Standard')
+        rs_105_threshold = config.get('rs_105_threshold', 5)
+        rs_55_threshold = config.get('rs_55_threshold', 3)
         
         # Define buy signals based on entry mode
         trend_filter = (df['Close'] > df['SMA_50']) & (df['Close'] > df['SMA_200'])
