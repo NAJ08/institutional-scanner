@@ -1,0 +1,169 @@
+# Institutional Scanner - Progress Summary
+**Last Updated:** 2025-11-30 23:00 IST
+
+## ✅ Completed Phases
+
+### Phase 1: Base Implementation ✅
+- Core scanner with Nifty 500 universe
+- Technical indicators (RSI, SMA, Supertrend)
+- Relative Strength metrics (RS 105, RS Sector)
+- Institutional holdings filter
+- Basic backtesting framework
+
+### Phase 2: Scanner Enhancements ✅
+**Completed Features:**
+1. **RS 55 Metric** - Mid-term stock vs Nifty relative strength
+2. **Nifty 50 Trend Widget**
+   - SMA 50/200 analysis
+   - Supertrend indicator
+   - Overall trend determination (Bullish/Bearish/Neutral)
+3. **DXY Dollar Index Chart**
+   - Adjustable timeframe (1M, 3M, 6M, 1Y)
+   - 400px height for better visibility
+   - Trend analysis and market impact info
+4. **FII/DII Institutional Flow Display**
+   - Individual vs Cumulative data toggle
+   - Cash vs F&O breakdown with percentages
+   - 10-60 day historical view
+   - Realistic demo data patterns
+   - Period summaries with daily averages
+
+### Phase 3: Advanced Backtesting ✅ (Core Complete)
+**Implemented:**
+1. **Enhanced Buy Signal** - ALL scanner criteria must be met:
+   - ✅ Trend: Price > 50 SMA
+   - ✅ Trend: Price > 200 SMA
+   - ✅ Momentum: RSI > threshold
+   - ✅ RS 105 > threshold (configurable)
+   - ✅ RS 55 > threshold (configurable)
+
+2. **Improved Trade Analysis**
+   - Entry conditions in trade log (RSI, RS105, RS55)
+   - Days held metric
+   - Average days held calculation
+   - Strategy details banner
+
+3. **Configuration**
+   - RS 105 threshold slider (0-15, default 5)
+   - RS 55 threshold slider (0-10, default 3)
+   - All parameters adjustable via sidebar
+
+4. **Bug Fixes**
+   - Fixed out-of-bounds error in RS calculation
+   - Date-based alignment for stock vs Nifty data
+   - Division by zero protection
+
+## 🔄 In Progress
+
+### Phase 3: Advanced Backtesting (Optional Remaining)
+- [ ] Score-based backtesting tab
+- [ ] Criterion weighting system
+
+## 📋 Planned Phases
+
+### Phase 4: Historical Tracking & Reports
+- [ ] Save daily scanner results
+- [ ] Historical reports viewer
+- [ ] Live position tracking
+- [ ] P&L monitoring
+
+### Phase 5: UI/UX Updates
+- [ ] Layout reorganization
+- [ ] Live positions widget
+- [ ] Enhanced results table
+
+## 📊 Current Features
+
+### Scanner Tab
+- **Universe:** Nifty 500 stocks
+- **Filters:**
+  - Trend: Price > 50 & 200 SMA
+  - Momentum: RSI > threshold
+  - Relative Strength: RS 105, RS 55, RS Sector
+  - Institutional: Holdings % threshold
+- **Scoring:** 0-10 points based on strength
+- **Results:** Sorted by score, shows all metrics + tags
+
+### Market Context
+- **Nifty 50 Trend:** SMA analysis + Supertrend
+- **DXY Chart:** Dollar index with historical view
+- **FII/DII:** Institutional flows (Cash + F&O breakdown)
+
+### Backtest Tab
+- **Buy Criteria:** All scanner filters
+- **Sell Signal:** Trailing Supertrend break
+- **Metrics:** Total return, avg return, win rate, avg days
+- **Trade Log:** Full entry conditions displayed
+
+## 🎯 Key Improvements
+
+**Backtesting Now Realistic:**
+- Before: Simple RSI + trend only
+- After: Matches complete scanner methodology
+
+**Better Market Context:**
+- Nifty trend analysis at a glance
+- Dollar index for global sentiment
+- Institutional flow tracking
+
+**Comprehensive Data:**
+- RS metrics on multiple timeframes
+- Cash vs derivatives breakdown
+- Cumulative flow analysis
+
+## 🔧 Configuration
+
+**All Adjustable via Sidebar:**
+- RSI period (5-30, default 14)
+- RSI threshold (40-80, default 60)
+- SMA periods (50, 200)
+- RS periods (105, 55, sector 55)
+- RS thresholds for backtesting
+- Institutional holding threshold
+
+## 📝 Technical Notes
+
+**Dependencies:**
+- Python 3.11+ (required for pandas_ta compatibility)
+- Conda environment: `scanner`
+- Key libraries: streamlit, yfinance, pandas, numpy
+
+**Data Sources:**
+- Nifty 500: NSE Archives
+- Stock prices: Yahoo Finance
+- DXY: Yahoo Finance (DX-Y.NYB)
+- FII/DII: Demo data (NSE integration pending)
+
+**Known Limitations:**
+- FII/DII uses realistic demo data (NSE API incomplete)
+- For real FII/DII: Manual CSV upload or paid providers recommended
+
+## 🚀 Running the App
+
+```bash
+# Activate environment
+conda activate scanner
+
+# Run app
+streamlit run main.py
+
+# Access at: http://localhost:8501
+```
+
+## 💾 Git Status
+
+**Latest Commit:** Phase 2 & 3: Enhanced scanner with market context widgets and advanced backtesting
+**Branch:** master
+**Changes:** 909 insertions, 13 deletions
+
+**Recent Commits:**
+1. Phase 2 & 3 enhancements (current)
+2. FII/DII cumulative view
+3. Enhanced backtesting
+4. RS 55 implementation
+5. Nifty trend widget
+
+---
+
+**Progress:** ~85% of planned core features complete
+**Next Priority:** Optional advanced features or Phase 4 historical tracking
