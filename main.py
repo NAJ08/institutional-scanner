@@ -1463,7 +1463,7 @@ def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=2
         return exit_date.strftime('%Y-%m-%d'), exit_price, f'Error ({str(e)[:20]}...)'
 
 
-def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21):
+def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21, debug_mode=False):
     """
     Analyze scanner strategy performance by simulating trades on historical scanner results
     
@@ -1474,6 +1474,7 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         exit_strategy: 'fixed_days', 'supertrend', or 'sma_break'
         hold_days: Days to hold for fixed_days strategy
         sma_period: SMA period for sma_break strategy
+        debug_mode: If True, show detailed debugging for first 5 trades
     
     Returns:
         dict with trades list and summary metrics
@@ -1490,9 +1491,41 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
     if results.empty:
         return {'trades': [], 'summary': {}}
     
-    # Track trades and exits for re-entry logic
+    # ===== OPTIMIZATION: Pre-download all stock data =====
+    unique_tickers = results['ticker'].unique()
+    st.info(f"📥 Pre-downloading data for {len(unique_tickers)} unique stocks... This will take 2-3 minutes.")
+    
+    # Calculate date range for download (need extra history for indicators)
+    download_start = pd.to_datetime(start_date) - pd.Timedelta(days=250)
+    download_end = min(pd.to_datetime(end_date) + pd.Timedelta(days=90), pd.Timestamp.now())
+    
+    # Pre-download all stock data
+    stock_data_cache = {}
+    progress_bar = st.progress(0)
+    
+    for idx, ticker in enumerate(unique_tickers):
+        try:
+            ticker_yf = f"{ticker}.NS"
+            df = yf.download(ticker_yf, start=download_start, end=download_end, progress=False)
+            
+            if not df.empty:
+                df = flatten_multiindex_columns(df)
+                df.index = pd.to_datetime(df.index)
+                # Calculate indicators once
+                df = calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200)
+                stock_data_cache[ticker] = df
+        except:
+            pass  # Skip stocks with download errors
+        
+        progress_bar.progress((idx + 1) / len(unique_tickers))
+    
+    progress_bar.empty()
+    st.success(f"✅ Downloaded {len(stock_data_cache)}/{len(unique_tickers)} stocks successfully")
+    
+    # ===== Process trades using cached data =====
     trades = []
-    ticker_last_exit = {}  # Track last exit date for each ticker
+    ticker_last_exit = {}  # Track last exit date for re-entry logic
+    debug_count = 0  # Limit debug output
     
     results_sorted = results.sort_values('scan_date')
     
@@ -1500,10 +1533,13 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         ticker = row['ticker']
         scan_date = row['scan_date']
         
-        # Check if we can enter: either never entered before, or exited previously
+        # Check if stock data available
+        if ticker not in stock_data_cache:
+            continue
+        
+        # Check if we can enter (re-entry logic)
         can_enter = True
         if ticker in ticker_last_exit:
-            # Can only re-enter if scanner date is AFTER last exit date
             last_exit = pd.to_datetime(ticker_last_exit[ticker])
             current_scan = pd.to_datetime(scan_date)
             if current_scan <= last_exit:
@@ -1519,22 +1555,99 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         entry_rs_55 = row['rs_55']
         company = row['company']
         
-        # Get entry price
-        entry_price = get_price_on_date(ticker, entry_date)
+        # Get entry price from cached data
+        df = stock_data_cache[ticker]
+        entry_dt = pd.to_datetime(entry_date)
         
-        if not entry_price:
-            continue  # Skip if can't get price
+        if entry_dt not in df.index:
+            entry_idx = df.index.get_indexer([entry_dt], method='nearest')[0]
+        else:
+            entry_idx = df.index.get_loc(entry_dt)
         
-        # Find exit
-        exit_date, exit_price, exit_reason = find_exit_date(ticker, entry_date, exit_strategy, hold_days, sma_period)
+        if entry_idx < 0 or entry_idx >= len(df):
+            continue
         
-        if not exit_price:
-            continue  # Skip if can't get exit price
+        entry_price = df.iloc[entry_idx]['Close']
+        
+        # ===== Find exit using cached data =====
+        show_debug = debug_mode and debug_count < 5
+        
+        if exit_strategy == 'fixed_days':
+            exit_idx = min(entry_idx + hold_days, len(df) - 1)
+            exit_date = df.index[exit_idx]
+            exit_price = df.iloc[exit_idx]['Close']
+            exit_reason = f'{hold_days}D Hold'
+        
+        elif exit_strategy == 'supertrend':
+            if show_debug:
+                st.write(f"### 🔍 Debug: {ticker} (Trade #{debug_count + 1})")
+                st.write(f"Entry: {entry_date} @ ₹{entry_price:.2f}, Score: {entry_score}")
+            
+            # Check if Supertrend exists
+            if 'Supertrend_Direction' not in df.columns:
+                exit_idx = min(entry_idx + 10, len(df) - 1)
+                exit_date = df.index[exit_idx]
+                exit_price = df.iloc[exit_idx]['Close']
+                exit_reason = 'No ST Data (10D)'
+                if show_debug:
+                    st.warning(f"❌ Supertrend column missing")
+            else:
+                # Look for Supertrend flip
+                exit_found = False
+                for i in range(entry_idx + 1, min(entry_idx + 90, len(df))):
+                    prev_dir = df.iloc[i-1]['Supertrend_Direction']
+                    curr_dir = df.iloc[i]['Supertrend_Direction']
+                    
+                    if pd.notna(prev_dir) and pd.notna(curr_dir):
+                        if curr_dir == -1 and prev_dir == 1:
+                            exit_date = df.index[i]
+                            exit_price = df.iloc[i]['Close']
+                            days_held = (exit_date - entry_dt).days
+                            exit_reason = f'ST Flip ({days_held}D)'
+                            exit_found = True
+                            if show_debug:
+                                st.success(f"✅ ST Flip: {exit_date.date()} @ ₹{exit_price:.2f} ({days_held} days)")
+                            break
+                
+                if not exit_found:
+                    exit_idx = min(entry_idx + 60, len(df) - 1)
+                    exit_date = df.index[exit_idx]
+                    exit_price = df.iloc[exit_idx]['Close']
+                    days_held = (exit_date - entry_dt).days
+                    exit_reason = f'No ST Flip ({days_held}D)'
+                    if show_debug:
+                        st.warning(f"⚠️ No ST flip in 60 days, exiting @ ₹{exit_price:.2f}")
+        
+        elif exit_strategy == 'sma_break':
+            df[f'SMA_{sma_period}'] = df['Close'].rolling(window=sma_period).mean()
+            
+            exit_found = False
+            for i in range(entry_idx, min(entry_idx + 90, len(df))):
+                if pd.notna(df.iloc[i][f'SMA_{sma_period}']):
+                    if df.iloc[i]['Close'] < df.iloc[i][f'SMA_{sma_period}']:
+                        exit_date = df.index[i]
+                        exit_price = df.iloc[i]['Close']
+                        days_held = (exit_date - entry_dt).days
+                        exit_reason = f'SMA Break ({days_held}D)'
+                        exit_found = True
+                        break
+            
+            if not exit_found:
+                exit_idx = min(entry_idx + 60, len(df) - 1)
+                exit_date = df.index[exit_idx]
+                exit_price = df.iloc[exit_idx]['Close']
+                days_held = (exit_date - entry_dt).days
+                exit_reason = f'No SMA Break ({days_held}D)'
         
         # Calculate P&L
         pnl_amount = exit_price - entry_price
         pnl_pct = (pnl_amount / entry_price) * 100
         days_held = (pd.to_datetime(exit_date) - pd.to_datetime(entry_date)).days
+        
+        if show_debug:
+            st.write(f"**P&L:** ₹{pnl_amount:.2f} ({pnl_pct:+.2f}%)")
+            st.markdown("---")
+            debug_count += 1
         
         trades.append({
             'ticker': ticker,
@@ -1545,7 +1658,7 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
             'entry_rsi': entry_rsi if pd.notna(entry_rsi) else 0,
             'entry_rs_105': entry_rs_105 if pd.notna(entry_rs_105) else 0,
             'entry_rs_55': entry_rs_55 if pd.notna(entry_rs_55) else 0,
-            'exit_date': exit_date,
+            'exit_date': exit_date.strftime('%Y-%m-%d'),
             'exit_price': exit_price,
             'exit_reason': exit_reason,
             'pnl_amount': pnl_amount,
@@ -1553,9 +1666,8 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
             'days_held': days_held
         })
         
-        # Update last exit date for this ticker to allow future re-entries
-        ticker_last_exit[ticker] = exit_date
-
+        # Update last exit for re-entry logic
+        ticker_last_exit[ticker] = exit_date.strftime('%Y-%m-%d')
     
     # Calculate summary metrics
     if trades:
