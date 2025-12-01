@@ -14,6 +14,10 @@ from datetime import datetime, timedelta
 import warnings
 warnings.filterwarnings('ignore')
 
+# Database manager for persistence
+import db_manager
+
+
 # ==================== PAGE CONFIG ====================
 st.set_page_config(
     page_title="Institutional Scanner | Nifty 500",
@@ -1495,7 +1499,7 @@ def main():
     display_fii_dii_data()
     
     # ==================== TABS ====================
-    tab1, tab2 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab"])
+    tab1, tab2, tab3 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab", "📁 Historical Reports"])
     
     # TAB 1: SCANNER
     with tab1:
@@ -1509,12 +1513,29 @@ def main():
         - ✅ Institutional Holdings > Threshold
         """)
         
+        # Auto-save checkbox
+        auto_save = st.checkbox(
+            "💾 Auto-save results to database", 
+            value=True,
+            help="Save scan results to database for historical tracking"
+        )
+        
         if st.button("🚀 Run Scan", type="primary"):
             with st.spinner("🔍 Scanning Nifty 500..."):
                 results_df = run_scanner(universe_df, config)
             
             if not results_df.empty:
                 st.success(f"✅ Found {len(results_df)} stocks matching criteria!")
+                
+                # Auto-save to database if enabled
+                if auto_save:
+                    try:
+                        scan_date = datetime.now().strftime('%Y-%m-%d')
+                        rows_saved = db_manager.db.save_scanner_results(results_df, scan_date)
+                        st.toast(f"💾 Saved {rows_saved} results to database!", icon="✅")
+                    except Exception as e:
+                        st.warning(f"⚠️ Could not save to database: {e}")
+                
                 st.dataframe(
                     results_df,
                     use_container_width=True,
@@ -1564,6 +1585,174 @@ def main():
                 run_backtest(ticker_input, duration_years, config)
             else:
                 st.warning("⚠️ Please enter a ticker symbol.")
+    
+    # TAB 3: HISTORICAL REPORTS
+    with tab3:
+        st.header("📁 Historical Scanner Reports")
+        
+        # Get database stats
+        stats = db_manager.db.get_stats()
+        
+        if stats['total_scans'] == 0:
+            st.info("📊 No historical data yet. Run the scanner with auto-save enabled to start tracking!")
+        else:
+            # Stats Overview
+            st.markdown("### 📈 Database Overview")
+            col1, col2, col3, col4 = st.columns(4)
+            
+            with col1:
+                st.metric("Total Scans", stats['total_scans'])
+            with col2:
+                st.metric("Total Results", stats['total_scan_results'])
+            with col3:
+                st.metric("Open Positions", stats['open_positions'])
+            with col4:
+                st.metric("Closed Positions", stats['closed_positions'])
+            
+            st.markdown("---")
+            
+            # Date Range Selector
+            st.markdown("### 📅 Filter by Date Range")
+            
+            available_dates = db_manager.db.get_scan_dates()
+            
+            if available_dates:
+                col1, col2, col3 = st.columns([2, 2, 1])
+                
+                with col1:
+                    start_date = st.date_input(
+                        "Start Date",
+                        value=pd.to_datetime(available_dates[-1]).date() if len(available_dates) > 0 else datetime.now().date(),
+                        help="Select start date for historical view"
+                    )
+                
+                with col2:
+                    end_date = st.date_input(
+                        "End Date",
+                        value=pd.to_datetime(available_dates[0]).date() if len(available_dates) > 0 else datetime.now().date(),
+                        help="Select end date for historical view"
+                    )
+                
+                with col3:
+                    st.markdown("<br>", unsafe_allow_html=True)
+                    quick_filter = st.selectbox(
+                        "Quick Filter",
+                        ["Custom", "Last 7 Days", "Last 30 Days", "Last 3 Months"],
+                        help="Quick date range selection"
+                    )
+                
+                # Apply quick filter
+                if quick_filter == "Last 7 Days":
+                    start_date = (datetime.now() - timedelta(days=7)).date()
+                    end_date = datetime.now().date()
+                elif quick_filter == "Last 30 Days":
+                    start_date = (datetime.now() - timedelta(days=30)).date()
+                    end_date = datetime.now().date()
+                elif quick_filter == "Last 3 Months":
+                    start_date = (datetime.now() - timedelta(days=90)).date()
+                    end_date = datetime.now().date()
+                
+                # Load Historical Data
+                start_str = start_date.strftime('%Y-%m-%d')
+                end_str = end_date.strftime('%Y-%m-%d')
+                
+                history_df = db_manager.db.get_scanner_history(
+                    start_date=start_str, 
+                    end_date=end_str
+                )
+                
+                if not history_df.empty:
+                    st.markdown(f"### 📋 Historical Results ({len(history_df)} records)")
+                    
+                    # Filter options
+                    col1, col2 = st.columns([1, 1])
+                    with col1:
+                        min_score = st.slider("Minimum Score", 0, 10, 0)
+                    with col2:
+                        selected_ticker = st.selectbox(
+                            "Filter by Ticker (optional)",
+                            ["All"] + sorted(history_df['ticker'].unique().tolist())
+                        )
+                    
+                    # Apply filters
+                    filtered_df = history_df[history_df['score'] >= min_score]
+                    if selected_ticker != "All":
+                        filtered_df = filtered_df[filtered_df['ticker'] == selected_ticker]
+                    
+                    # Display table
+                    display_df = filtered_df[['scan_date', 'ticker', 'company', 'price', 'rsi', 
+                                             'rs_105', 'rs_55', 'rs_sector', 'inst_hold_pct', 
+                                             'score', 'tags']].copy()
+                    
+                    st.dataframe(
+                        display_df,
+                        use_container_width=True,
+                        height=400
+                    )
+                    
+                    # Export option
+                    csv = display_df.to_csv(index=False)
+                    st.download_button(
+                        label="📥 Download Historical Data as CSV",
+                        data=csv,
+                        file_name=f"scanner_history_{start_str}_to_{end_str}.csv",
+                        mime="text/csv"
+                    )
+                    
+                    st.markdown("---")
+                    
+                    # Stock Comparison
+                    st.markdown("### 📊 Stock Metric Evolution")
+                    
+                    comparison_ticker = st.selectbox(
+                        "Select stock to track over time",
+                        sorted(history_df['ticker'].unique().tolist()),
+                        help="View how a stock's metrics changed over time"
+                    )
+                    
+                    if comparison_ticker:
+                        stock_history = history_df[history_df['ticker'] == comparison_ticker].sort_values('scan_date')
+                        
+                        if len(stock_history) > 0:
+                            col1, col2 = st.columns(2)
+                            
+                            with col1:
+                                st.markdown(f"**{comparison_ticker} - Score Trend**")
+                                score_chart = stock_history[['scan_date', 'score']].set_index('scan_date')
+                                st.line_chart(score_chart)
+                            
+                            with col2:
+                                st.markdown(f"**{comparison_ticker} - RS Metrics**")
+                                rs_chart = stock_history[['scan_date', 'rs_105', 'rs_55']].set_index('scan_date')
+                                st.line_chart(rs_chart)
+                            
+                            st.markdown(f"**{comparison_ticker} - Price History**")
+                            price_chart = stock_history[['scan_date', 'price']].set_index('scan_date')
+                            st.line_chart(price_chart)
+                    
+                    st.markdown("---")
+                    
+                    # Statistics
+                    st.markdown("### 📈 Top Performing Stocks")
+                    top_stocks = db_manager.db.get_top_stocks(limit=20)
+                    
+                    if not top_stocks.empty:
+                        st.dataframe(
+                            top_stocks,
+                            use_container_width=True,
+                            column_config={
+                                "ticker": "Ticker",
+                                "company": "Company",
+                                "appearances": "Times Appeared",
+                                "avg_score": st.column_config.NumberColumn("Avg Score", format="%.1f"),
+                                "last_seen": "Last Seen"
+                            }
+                        )
+                else:
+                    st.info(f"No results found for date range {start_str} to {end_str}")
+            else:
+                st.info("No historical data available. Run scanner with auto-save to start tracking!")
+
 
 if __name__ == "__main__":
     main()
