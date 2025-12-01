@@ -1049,10 +1049,11 @@ def display_fii_dii_data():
 
 # ==================== SCANNER LOGIC ====================
 
-def run_scanner(universe_df, config):
+def run_scanner(universe_df, config, scan_date=None):
     """
     Main scanner function with configurable parameters
     config: dict with RSI_threshold, SMA_short, SMA_long, RS_period, etc.
+    scan_date: Optional date for historical scan (YYYY-MM-DD), defaults to None (uses latest data)
     """
     results = []
     total_stocks = len(universe_df)
@@ -1061,10 +1062,25 @@ def run_scanner(universe_df, config):
     progress_bar = st.progress(0)
     status_text = st.empty()
     
+    # Determine data period based on scan_date
+    if scan_date:
+        # For historical scan, get data up to that date
+        end_date = pd.to_datetime(scan_date)
+        start_date = end_date - pd.Timedelta(days=365)  # 1 year before
+        period_str = None  # Will use start/end dates
+    else:
+        # For current scan, use 1 year period
+        period_str = '1y'
+        start_date = None
+        end_date = None
+    
     # Download Nifty 50 data for RS calculation
     status_text.text("📥 Downloading Nifty 50 benchmark data...")
     try:
-        nifty_df = yf.download('^NSEI', period='1y', auto_adjust=True, progress=False)
+        if period_str:
+            nifty_df = yf.download('^NSEI', period=period_str, auto_adjust=True, progress=False)
+        else:
+            nifty_df = yf.download('^NSEI', start=start_date, end=end_date, auto_adjust=True, progress=False)
         nifty_df = flatten_multiindex_columns(nifty_df)
     except Exception as e:
         st.error(f"❌ Failed to download Nifty data: {e}")
@@ -1081,7 +1097,10 @@ def run_scanner(universe_df, config):
         
         try:
             # Download stock data
-            stock_df = yf.download(ticker, period='1y', auto_adjust=True, progress=False)
+            if period_str:
+                stock_df = yf.download(ticker, period=period_str, auto_adjust=True, progress=False)
+            else:
+                stock_df = yf.download(ticker, start=start_date, end=end_date, auto_adjust=True, progress=False)
             
             if stock_df.empty or len(stock_df) < config['sma_long']:
                 continue
@@ -1192,6 +1211,74 @@ def run_scanner(universe_df, config):
     results_df = results_df.sort_values('Score', ascending=False).reset_index(drop=True)
     
     return results_df
+
+def run_historical_backfill(universe_df, config, start_date, end_date):
+    """
+    Run scanner for multiple historical dates and save to database
+    
+    Args:
+        universe_df: Stock universe dataframe
+        config: Scanner configuration dict
+        start_date: Start date (YYYY-MM-DD)
+        end_date: End date (YYYY-MM-DD)
+    
+    Returns:
+        dict with summary statistics
+    """
+    # Generate list of business days in range
+    date_range = pd.bdate_range(start=start_date, end=end_date)
+    
+    total_dates = len(date_range)
+    total_results_saved = 0
+    dates_processed = 0
+    
+    # Overall progress tracking
+    overall_progress = st.progress(0)
+    overall_status = st.empty()
+    
+    for date_idx, scan_date in enumerate(date_range):
+        scan_date_str = scan_date.strftime('%Y-%m-%d')
+        
+        overall_status.text(f"🔄 Processing {scan_date_str} ({date_idx + 1}/{total_dates})...")
+        
+        # Check if this date already exists in database
+        existing = db_manager.db.get_scanner_history(
+            start_date=scan_date_str,
+            end_date=scan_date_str
+        )
+        
+        if not existing.empty:
+            overall_status.text(f"⏭️ Skipping {scan_date_str} (already exists)...")
+            dates_processed += 1
+            overall_progress.progress((date_idx + 1) / total_dates)
+            continue
+        
+        # Run scanner for this historical date
+        try:
+            results_df = run_scanner(universe_df, config, scan_date=scan_date_str)
+            
+            if not results_df.empty:
+                # Save to database
+                rows_saved = db_manager.db.save_scanner_results(results_df, scan_date_str)
+                total_results_saved += rows_saved
+                dates_processed += 1
+        except Exception as e:
+            st.warning(f"⚠️ Error processing {scan_date_str}: {e}")
+            continue
+        
+        # Update progress
+        overall_progress.progress((date_idx + 1) / total_dates)
+    
+    # Clean up progress indicators
+    overall_progress.empty()
+    overall_status.empty()
+    
+    return {
+        'total_dates': total_dates,
+        'dates_processed': dates_processed,
+        'total_results_saved': total_results_saved
+    }
+
 
 # ==================== BACKTEST LOGIC ====================
 
@@ -1589,6 +1676,88 @@ def main():
     # TAB 3: HISTORICAL REPORTS
     with tab3:
         st.header("📁 Historical Scanner Reports")
+        
+        # ===== HISTORICAL BACKFILL SECTION =====
+        with st.expander("🔄 Historical Data Backfill", expanded=False):
+            st.markdown("""
+            **Populate database with historical scanner results**
+            
+            This feature runs the scanner on past dates to build up your historical database quickly.
+            Select a date range and it will scan all business days in that period.
+            
+            ⚠️ **Note:** This can take time depending on the range (approx. 2-3 minutes per day).
+            Already scanned dates will be skipped automatically.
+            """)
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                backfill_start = st.date_input(
+                    "Backfill Start Date",
+                    value=(datetime.now() - timedelta(days=30)).date(),
+                    help="Start date for historical backfill"
+                )
+            
+            with col2:
+                backfill_end = st.date_input(
+                    "Backfill End Date",
+                    value=datetime.now().date(),
+                    help="End date for historical backfill"
+                )
+            
+            # Quick range buttons
+            st.markdown("**Quick Ranges:**")
+            col1, col2, col3, col4 = st.columns(4)
+            
+            with col1:
+                if st.button("Last 7 Days"):
+                    backfill_start = (datetime.now() - timedelta(days=7)).date()
+                    backfill_end = datetime.now().date()
+            
+            with col2:
+                if st.button("Last 30 Days"):
+                    backfill_start = (datetime.now() - timedelta(days=30)).date()
+                    backfill_end = datetime.now().date()
+            
+            with col3:
+                if st.button("Last 3 Months"):
+                    backfill_start = (datetime.now() - timedelta(days=90)).date()
+                    backfill_end = datetime.now().date()
+            
+            with col4:
+                if st.button("Last 6 Months"):
+                    backfill_start = (datetime.now() - timedelta(days=180)).date()
+                    backfill_end = datetime.now().date()
+            
+            st.markdown("---")
+            
+            if st.button("🚀 Run Historical Backfill", type="primary"):
+                start_str = backfill_start.strftime('%Y-%m-%d')
+                end_str = backfill_end.strftime('%Y-%m-%d')
+                
+                # Calculate business days
+                business_days = len(pd.bdate_range(start=start_str, end=end_str))
+                
+                st.info(f"📅 Processing {business_days} business days from {start_str} to {end_str}")
+                st.warning("⏳ This may take several minutes. Please don't navigate away...")
+                
+                # Run backfill
+                summary = run_historical_backfill(universe_df, config, start_str, end_str)
+                
+                # Show results
+                st.success("✅ Historical backfill complete!")
+                
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("Total Days", summary['total_dates'])
+                with col2:
+                    st.metric("Days Processed", summary['dates_processed'])
+                with col3:
+                    st.metric("Results Saved", summary['total_results_saved'])
+                
+                st.balloons()
+        
+        st.markdown("---")
         
         # Get database stats
         stats = db_manager.db.get_stats()
