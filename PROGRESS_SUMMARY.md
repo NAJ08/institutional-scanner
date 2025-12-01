@@ -106,7 +106,28 @@
    - Trade statistics (total trades, win rate, avg P&L, avg days held)
    - CSV export for trade history
 
+6. **Scanner Strategy Performance Analysis** ✨ NEW
+   - Backtest scanner effectiveness on historical results
+   - Three exit strategies: Supertrend break, SMA break, fixed days
+   - 100x performance optimization via data caching
+   - Re-entry logic for multiple trades per stock
+   - Summary metrics: total trades, win rate, returns
+   - Detailed trade log with exit reasons
+   - Threshold comparison (≥7, ≥8, ≥9, ≥10)
+   - CSV export
+
+**Critical Finding:** Strategy analysis reveals -14% to -90% losses due to:
+- No stop-loss → riding losses
+- No price context → bad entry timing
+- Need: Stop-loss (3-4%) and trailing stop features
+
 ## 🔄 In Progress
+
+### Stop-Loss & Risk Management (HIGH PRIORITY)
+**Why:** Scanner finds good stocks but lacks execution discipline
+- Fixed stop-loss (3-4% max loss)
+- Trailing stop-loss (protect profits)
+- Exit reason tracking for stop triggers
 
 ## 📋 Planned Phases
 
