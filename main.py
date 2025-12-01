@@ -1558,6 +1558,18 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         entry_rs_55 = row['rs_55']
         company = row['company']
         
+        # ===== RS FILTER: Only trade stocks with decent RS =====
+        # Skip stocks with weak relative strength (RS = 0 or very low)
+        if pd.notna(entry_rs_105) and entry_rs_105 > 0:
+            # Has valid RS105, use it
+            pass
+        elif pd.notna(entry_rs_55) and entry_rs_55 > 0:
+            # No RS105 but has RS55, use it
+            pass
+        else:
+            # Both RS are 0 or invalid - SKIP this stock
+            continue
+        
         # Get entry price from cached data
         df = stock_data_cache[ticker]
         entry_dt = pd.to_datetime(entry_date)
@@ -2400,7 +2412,7 @@ def main():
                     trades_df = pd.DataFrame(trades)
                     trades_df_display = trades_df[[
                         'ticker', 'company', 'entry_date', 'entry_price', 'entry_score',
-                        'exit_date', 'exit_price', 'pnl_pct', 'days_held'
+                        'exit_date', 'exit_price', 'exit_reason', 'pnl_pct', 'days_held'
                     ]].copy()
                     
                     # Format columns
@@ -2410,7 +2422,7 @@ def main():
                     
                     trades_df_display.columns = [
                         'Ticker', 'Company', 'Entry Date', 'Entry Price', 'Entry Score',
-                        'Exit Date', 'Exit Price', 'P&L %', 'Days Held'
+                        'Exit Date', 'Exit Price', 'Exit Reason', 'P&L %', 'Days Held'
                     ]
                     
                     st.dataframe(
