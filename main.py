@@ -1319,7 +1319,7 @@ def get_price_on_date(ticker, target_date, days_buffer=5):
         return None
 
 
-def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=21):
+def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=21, debug=False):
     """
     Find exit date based on selected strategy
     
@@ -1329,9 +1329,10 @@ def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=2
         exit_strategy: 'fixed_days', 'supertrend', or 'sma_break'
         hold_days: Days to hold for fixed_days strategy
         sma_period: SMA period for sma_break strategy
+        debug: If True, print debug information
     
     Returns:
-        Exit date and exit price, or None if not found
+        Exit date, exit price, and exit reason
     """
     try:
         ticker_yf = f"{ticker}.NS" if '.NS' not in ticker else ticker
@@ -1341,87 +1342,125 @@ def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=2
             # Simple: hold for X days
             exit_date = entry_dt + pd.Timedelta(days=hold_days)
             exit_price = get_price_on_date(ticker, exit_date)
-            return exit_date.strftime('%Y-%m-%d'), exit_price
+            return exit_date.strftime('%Y-%m-%d'), exit_price, f'{hold_days}D Hold'
         
-        # For supertrend and SMA, need historical data
-        # Fetch enough data BEFORE entry for indicator calculation + data AFTER entry for exit
-        data_start = entry_dt - pd.Timedelta(days=220)  # Need 200+ days for SMA calculation
-        data_end = min(entry_dt + pd.Timedelta(days=60), pd.Timestamp.now())
+        # Download data with sufficient history for indicators
+        data_start = entry_dt - pd.Timedelta(days=250)  # Extra buffer for indicators
+        data_end = min(entry_dt + pd.Timedelta(days=90), pd.Timestamp.now())  # Extended to 90 days
+        
+        if debug:
+            st.write(f"📥 Downloading {ticker} from {data_start.date()} to {data_end.date()}")
         
         df = yf.download(ticker_yf, start=data_start, end=data_end, progress=False)
+        
         if df.empty:
-            # Fallback to 10-day hold if no data
+            if debug:
+                st.warning(f"❌ {ticker}: No data available")
             exit_date = entry_dt + pd.Timedelta(days=10)
             exit_price = get_price_on_date(ticker, exit_date)
-            return exit_date.strftime('%Y-%m-%d'), exit_price
+            return exit_date.strftime('%Y-%m-%d'), exit_price, 'No Data (10D)'
         
         df = flatten_multiindex_columns(df)
-        
-        # Find entry index
         df.index = pd.to_datetime(df.index)
-        entry_idx = df.index.get_indexer([entry_dt], method='nearest')[0]
+        
+        if debug:
+            st.write(f"✅ {ticker}: Downloaded {len(df)} days of data")
+        
+        # Find entry point in data
+        if entry_dt not in df.index:
+            # Find closest date
+            entry_idx = df.index.get_indexer([entry_dt], method='nearest')[0]
+        else:
+            entry_idx = df.index.get_loc(entry_dt)
         
         if entry_idx < 0 or entry_idx >= len(df):
-            # Entry date not in data
+            if debug:
+                st.warning(f"❌ {ticker}: Entry date not in dataset")
             exit_date = entry_dt + pd.Timedelta(days=10)
             exit_price = get_price_on_date(ticker, exit_date)
-            return exit_date.strftime('%Y-%m-%d'), exit_price
+            return exit_date.strftime('%Y-%m-%d'), exit_price, 'No Entry Date (10D)'
         
         if exit_strategy == 'supertrend':
-            # Calculate Supertrend on full dataset
+            # Calculate indicators
+            if debug:
+                st.write(f"⚙️ {ticker}: Calculating Supertrend...")
+            
             df = calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200)
             
-            # Check if Supertrend columns exist
+            # Verify Supertrend exists
             if 'Supertrend_Direction' not in df.columns:
-                # Supertrend calculation failed, fallback to 10-day hold
+                if debug:
+                    st.warning(f"❌ {ticker}: Supertrend calculation failed")
                 exit_date = entry_dt + pd.Timedelta(days=10)
                 exit_price = get_price_on_date(ticker, exit_date)
-                return exit_date.strftime('%Y-%m-%d'), exit_price
+                return exit_date.strftime('%Y-%m-%d'), exit_price, 'ST Calc Failed (10D)'
             
-            # Look for exit AFTER entry date
-            # Start from day after entry and look for direction flip from 1 to -1
+            # Count valid Supertrend values after entry
+            valid_st_count = 0
+            for i in range(entry_idx, len(df)):
+                if pd.notna(df.iloc[i]['Supertrend_Direction']):
+                    valid_st_count += 1
+            
+            if debug:
+                st.write(f"📊 {ticker}: {valid_st_count} valid ST signals after entry")
+            
+            # Look for Supertrend flip AFTER entry
+            exit_found = False
             for i in range(entry_idx + 1, len(df)):
+                if i >= len(df):
+                    break
+                    
                 prev_dir = df.iloc[i-1]['Supertrend_Direction']
                 curr_dir = df.iloc[i]['Supertrend_Direction']
                 
-                # Check for valid values
                 if pd.notna(prev_dir) and pd.notna(curr_dir):
-                    # Exit when direction flips from bullish (1) to bearish (-1)
+                    # Exit on flip from bullish (1) to bearish (-1)
                     if curr_dir == -1 and prev_dir == 1:
                         exit_date = df.index[i]
                         exit_price = df.iloc[i]['Close']
-                        return exit_date.strftime('%Y-%m-%d'), exit_price
+                        days_to_exit = (exit_date - entry_dt).days
+                        if debug:
+                            st.success(f"✅ {ticker}: ST flip found on {exit_date.date()} ({days_to_exit} days)")
+                        return exit_date.strftime('%Y-%m-%d'), exit_price, f'ST Flip ({days_to_exit}D)'
             
-            # If no flip found within 60 days, use max hold period
-            max_exit_idx = min(entry_idx + 60, len(df) - 1)
-            exit_date = df.index[max_exit_idx]
-            exit_price = df.iloc[max_exit_idx]['Close']
-            return exit_date.strftime('%Y-%m-%d'), exit_price
+            # No flip found - use max hold period
+            max_idx = min(entry_idx + 60, len(df) - 1)
+            exit_date = df.index[max_idx]
+            exit_price = df.iloc[max_idx]['Close']
+            if debug:
+                st.warning(f"⚠️ {ticker}: No ST flip, holding {(exit_date - entry_dt).days} days")
+            return exit_date.strftime('%Y-%m-%d'), exit_price, f'No ST Flip ({(exit_date - entry_dt).days}D Max)'
         
         elif exit_strategy == 'sma_break':
             # Calculate SMA
             df[f'SMA_{sma_period}'] = df['Close'].rolling(window=sma_period).mean()
             
-            # Look for exit AFTER entry date
-            # Start from entry and look for price closing below SMA
+            # Look for price breaking below SMA
             for i in range(entry_idx, len(df)):
                 if pd.notna(df.iloc[i][f'SMA_{sma_period}']):
                     if df.iloc[i]['Close'] < df.iloc[i][f'SMA_{sma_period}']:
                         exit_date = df.index[i]
                         exit_price = df.iloc[i]['Close']
-                        return exit_date.strftime('%Y-%m-%d'), exit_price
+                        days_to_exit = (exit_date - entry_dt).days
+                        if debug:
+                            st.success(f"✅ {ticker}: SMA break on {exit_date.date()} ({days_to_exit} days)")
+                        return exit_date.strftime('%Y-%m-%d'), exit_price, f'SMA Break ({days_to_exit}D)'
             
-            # If never breaks SMA within 60 days, use max hold
-            max_exit_idx = min(entry_idx + 60, len(df) - 1)
-            exit_date = df.index[max_exit_idx]
-            exit_price = df.iloc[max_exit_idx]['Close']
-            return exit_date.strftime('%Y-%m-%d'), exit_price
+            # No SMA break - use max hold
+            max_idx = min(entry_idx + 60, len(df) - 1)
+            exit_date = df.index[max_idx]
+            exit_price = df.iloc[max_idx]['Close']
+            if debug:
+                st.warning(f"⚠️ {ticker}: No SMA break, holding {(exit_date - entry_dt).days} days")
+            return exit_date.strftime('%Y-%m-%d'), exit_price, f'No SMA Break ({(exit_date - entry_dt).days}D Max)'
     
     except Exception as e:
+        if debug:
+            st.error(f"❌ {ticker}: Error - {str(e)}")
         # Fallback: 10-day hold
         exit_date = entry_dt + pd.Timedelta(days=10)
         exit_price = get_price_on_date(ticker, exit_date)
-        return exit_date.strftime('%Y-%m-%d'), exit_price
+        return exit_date.strftime('%Y-%m-%d'), exit_price, f'Error ({str(e)[:20]}...)'
 
 
 def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21):
@@ -1487,7 +1526,7 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
             continue  # Skip if can't get price
         
         # Find exit
-        exit_date, exit_price = find_exit_date(ticker, entry_date, exit_strategy, hold_days, sma_period)
+        exit_date, exit_price, exit_reason = find_exit_date(ticker, entry_date, exit_strategy, hold_days, sma_period)
         
         if not exit_price:
             continue  # Skip if can't get exit price
@@ -1508,6 +1547,7 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
             'entry_rs_55': entry_rs_55 if pd.notna(entry_rs_55) else 0,
             'exit_date': exit_date,
             'exit_price': exit_price,
+            'exit_reason': exit_reason,
             'pnl_amount': pnl_amount,
             'pnl_pct': pnl_pct,
             'days_held': days_held
