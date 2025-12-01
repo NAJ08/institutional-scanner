@@ -1464,7 +1464,7 @@ def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=2
 
 
 def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21, 
-                             stop_loss_pct=0, trailing_stop_pct=0, debug_mode=False):
+                             stop_loss_pct=0, trailing_stop_pct=0, min_rs_105=0, min_rs_55=0, debug_mode=False):
     """
     Analyze scanner strategy performance by simulating trades on historical scanner results
     
@@ -1477,6 +1477,8 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         sma_period: SMA period for sma_break strategy
         stop_loss_pct: Fixed stop-loss percentage (0 = disabled, e.g. 3.0 for 3%)
         trailing_stop_pct: Trailing stop-loss percentage (0 = disabled, e.g. 3.0 for 3%)
+        min_rs_105: Minimum RS(105) value required (default 0)
+        min_rs_55: Minimum RS(55) value required (default 0)
         debug_mode: If True, show detailed debugging for first 5 trades
     
     Returns:
@@ -1558,14 +1560,13 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         entry_rs_55 = row['rs_55']
         company = row['company']
         
-        # ===== RS FILTER: Only trade stocks with BOTH RS values positive =====
+        # ===== RS FILTER: Only trade stocks with BOTH RS values above thresholds =====
         # Skip stocks with weak relative strength on either timeframe
-        # BOTH RS105 and RS55 must be > 0 for strong momentum
-        has_valid_rs105 = pd.notna(entry_rs_105) and entry_rs_105 > 0
-        has_valid_rs55 = pd.notna(entry_rs_55) and entry_rs_55 > 0
+        has_valid_rs105 = pd.notna(entry_rs_105) and entry_rs_105 >= min_rs_105
+        has_valid_rs55 = pd.notna(entry_rs_55) and entry_rs_55 >= min_rs_55
         
         if not (has_valid_rs105 and has_valid_rs55):
-            # Skip if either RS is 0 or invalid
+            # Skip if either RS is below threshold
             continue
         
         # Get entry price from cached data
@@ -2254,6 +2255,8 @@ def main():
                 analysis_start = st.date_input(
                     "Analysis Start Date",
                     value=(datetime.now() - timedelta(days=30)).date(),
+                    min_value=datetime(2020, 1, 1).date(),  # Allow going back to 2020
+                    max_value=datetime.now().date(),
                     help="Start date for strategy analysis",
                     key="analysis_start"
                 )
@@ -2262,6 +2265,8 @@ def main():
                 analysis_end = st.date_input(
                     "Analysis End Date",
                     value=datetime.now().date(),
+                    min_value=datetime(2020, 1, 1).date(),  # Allow going back to 2020
+                    max_value=datetime.now().date(),
                     help="End date for strategy analysis",
                     key="analysis_end"
                 )
@@ -2334,6 +2339,30 @@ def main():
                     help="Exit if price drops this % from peak (0 = disabled). Protects profits."
                 )
             
+            # ===== RS THRESHOLDS =====
+            st.markdown("**📈 Relative Strength Filters**")
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                min_rs_105 = st.slider(
+                    "Minimum RS(105)",
+                    min_value=0,
+                    max_value=50,
+                    value=10,
+                    step=5,
+                    help="Only trade stocks with RS(105) ≥ this value. Higher = stronger long-term momentum."
+                )
+            
+            with col2:
+                min_rs_55 = st.slider(
+                    "Minimum RS(55)",
+                    min_value=0,
+                    max_value=50,
+                    value=10,
+                    step=5,
+                    help="Only trade stocks with RS(55) ≥ this value. Higher = stronger medium-term momentum."
+                )
+            
             st.markdown("---")
             
             if st.button("🚀 Run Strategy Analysis", type="primary"):
@@ -2355,7 +2384,9 @@ def main():
                         hold_days=hold_days,
                         sma_period=sma_period,
                         stop_loss_pct=stop_loss_pct,
-                        trailing_stop_pct=trailing_stop_pct
+                        trailing_stop_pct=trailing_stop_pct,
+                        min_rs_105=min_rs_105,
+                        min_rs_55=min_rs_55
                     )
                 
                 trades = analysis_result['trades']
