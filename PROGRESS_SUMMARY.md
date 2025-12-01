@@ -68,9 +68,45 @@
 - Score-based backtesting tab
 - Criterion weighting system
 
-## 🔄 In Progress
+### Phase 4: Historical Tracking & Reports ✅ **COMPLETE**
+**All Features Implemented:**
 
-### Phase 4: Historical Tracking & Reports
+1. **SQLite Database Layer**
+   - 3 tables: scanner_results, positions, daily_pnl
+   - Automatic initialization on app startup
+   - Full CRUD operations for all entities
+
+2. **Scanner Auto-Save**
+   - Checkbox to enable/disable (default: ON)
+   - Toast notification on successful save
+   - Saves with current date automatically
+
+3. **Historical Reports Tab**
+   - Database overview with statistics
+   - Date range filtering (custom + quick filters)
+   - Historical results table with score/ticker filters
+   - Stock metric evolution charts (score, RS metrics, price)
+   - Top performing stocks analysis
+   - CSV export functionality
+
+4. **Historical Data Backfill**
+   - Process multiple past dates in one run
+   - Smart duplicate detection (skips existing dates)
+   - Progress tracking for multi-day scans
+   - Quick range buttons (7/30/90/180 days)
+   - Summary metrics after completion
+
+5. **My Positions Tab**
+   - Position entry form with auto-fill company name
+   - Open positions table with live prices (yfinance)
+   - Real-time unrealized P&L (₹ and %)
+   - Portfolio summary (investment, current value, total P&L)
+   - Close position functionality
+   - Closed positions history with date filter
+   - Trade statistics (total trades, win rate, avg P&L, avg days held)
+   - CSV export for trade history
+
+## 🔄 In Progress
 
 ## 📋 Planned Phases
 

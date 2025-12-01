@@ -1280,6 +1280,237 @@ def run_historical_backfill(universe_df, config, start_date, end_date):
     }
 
 
+# ==================== SCANNER STRATEGY ANALYSIS ====================
+
+def get_price_on_date(ticker, target_date, days_buffer=5):
+    """
+    Get stock price on or close to target date
+    
+    Args:
+        ticker: Stock symbol
+        target_date: Target date (string YYYY-MM-DD or datetime)
+        days_buffer: Days to look back if exact date not available
+    
+    Returns:
+        Closing price or None if not found
+    """
+    try:
+        ticker_yf = f"{ticker}.NS" if '.NS' not in ticker else ticker
+        target_dt = pd.to_datetime(target_date)
+        
+        # Fetch data around target date
+        start = target_dt - pd.Timedelta(days=days_buffer)
+        end = target_dt + pd.Timedelta(days=2)
+        
+        df = yf.download(ticker_yf, start=start, end=end, progress=False)
+        if df.empty:
+            return None
+        
+        df = flatten_multiindex_columns(df)
+        
+        # Find closest date
+        df.index = pd.to_datetime(df.index)
+        closest_idx = df.index.get_indexer([target_dt], method='nearest')[0]
+        
+        if closest_idx >= 0 and closest_idx < len(df):
+            return df.iloc[closest_idx]['Close']
+        return None
+    except Exception as e:
+        return None
+
+
+def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=21):
+    """
+    Find exit date based on selected strategy
+    
+    Args:
+        ticker: Stock symbol
+        entry_date: Entry date (string YYYY-MM-DD)
+        exit_strategy: 'fixed_days', 'supertrend', or 'sma_break'
+        hold_days: Days to hold for fixed_days strategy
+        sma_period: SMA period for sma_break strategy
+    
+    Returns:
+        Exit date and exit price, or None if not found
+    """
+    try:
+        ticker_yf = f"{ticker}.NS" if '.NS' not in ticker else ticker
+        entry_dt = pd.to_datetime(entry_date)
+        
+        if exit_strategy == 'fixed_days':
+            # Simple: hold for X days
+            exit_date = entry_dt + pd.Timedelta(days=hold_days)
+            exit_price = get_price_on_date(ticker, exit_date)
+            return exit_date.strftime('%Y-%m-%d'), exit_price
+        
+        # For supertrend and SMA, need historical data
+        # Fetch up to 60 days after entry for exit signal
+        end_date = min(entry_dt + pd.Timedelta(days=60), pd.Timestamp.now())
+        
+        df = yf.download(ticker_yf, start=entry_dt, end=end_date, progress=False)
+        if df.empty or len(df) < 2:
+            # Fallback to 10-day hold if no data
+            exit_date = entry_dt + pd.Timedelta(days=10)
+            exit_price = get_price_on_date(ticker, exit_date)
+            return exit_date.strftime('%Y-%m-%d'), exit_price
+        
+        df = flatten_multiindex_columns(df)
+        
+        if exit_strategy == 'supertrend':
+            # Calculate Supertrend
+            df = calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200)
+            
+            # Find when Supertrend direction flips from bullish to bearish
+            # Skip first day (entry day)
+            for i in range(1, len(df)):
+                if 'Supertrend_Direction' in df.columns:
+                    if df.iloc[i]['Supertrend_Direction'] == -1 and df.iloc[i-1]['Supertrend_Direction'] == 1:
+                        exit_date = df.index[i]
+                        exit_price = df.iloc[i]['Close']
+                        return exit_date.strftime('%Y-%m-%d'), exit_price
+            
+            # If no flip found, hold till last available date
+            exit_date = df.index[-1]
+            exit_price = df.iloc[-1]['Close']
+            return exit_date.strftime('%Y-%m-%d'), exit_price
+        
+        elif exit_strategy == 'sma_break':
+            # Calculate SMA
+            df[f'SMA_{sma_period}'] = df['Close'].rolling(window=sma_period).mean()
+            
+            # Find when price closes below SMA (trend dies)
+            for i in range(sma_period, len(df)):
+                if pd.notna(df.iloc[i][f'SMA_{sma_period}']):
+                    if df.iloc[i]['Close'] < df.iloc[i][f'SMA_{sma_period}']:
+                        exit_date = df.index[i]
+                        exit_price = df.iloc[i]['Close']
+                        return exit_date.strftime('%Y-%m-%d'), exit_price
+            
+            # If never breaks SMA, hold till last date
+            exit_date = df.index[-1]
+            exit_price = df.iloc[-1]['Close']
+            return exit_date.strftime('%Y-%m-%d'), exit_price
+    
+    except Exception as e:
+        # Fallback: 10-day hold
+        exit_date = entry_dt + pd.Timedelta(days=10)
+        exit_price = get_price_on_date(ticker, exit_date)
+        return exit_date.strftime('%Y-%m-%d'), exit_price
+
+
+def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21):
+    """
+    Analyze scanner strategy performance by simulating trades on historical scanner results
+    
+    Args:
+        start_date: Start date (YYYY-MM-DD)
+        end_date: End date (YYYY-MM-DD) 
+        score_threshold: Minimum score to enter trade
+        exit_strategy: 'fixed_days', 'supertrend', or 'sma_break'
+        hold_days: Days to hold for fixed_days strategy
+        sma_period: SMA period for sma_break strategy
+    
+    Returns:
+        dict with trades list and summary metrics
+    """
+    # Load scanner results for date range
+    results = db_manager.db.get_scanner_history(start_date=start_date, end_date=end_date)
+    
+    if results.empty:
+        return {'trades': [], 'summary': {}}
+    
+    # Filter by score threshold
+    results = results[results['score'] >= score_threshold].copy()
+    
+    if results.empty:
+        return {'trades': [], 'summary': {}}
+    
+    # Group by ticker and find first appearance (entry point)
+    trades = []
+    entered_tickers = set()
+    
+    results_sorted = results.sort_values('scan_date')
+    
+    for _, row in results_sorted.iterrows():
+        ticker = row['ticker']
+        
+        # Only enter once per ticker (use first appearance)
+        if ticker in entered_tickers:
+            continue
+        
+        entry_date = row['scan_date']
+        entry_score = row['score']
+        entry_rsi = row['rsi']
+        entry_rs_105 = row['rs_105']
+        entry_rs_55 = row['rs_55']
+        company = row['company']
+        
+        # Get entry price
+        entry_price = get_price_on_date(ticker, entry_date)
+        
+        if not entry_price:
+            continue  # Skip if can't get price
+        
+        # Find exit
+        exit_date, exit_price = find_exit_date(ticker, entry_date, exit_strategy, hold_days, sma_period)
+        
+        if not exit_price:
+            continue  # Skip if can't get exit price
+        
+        # Calculate P&L
+        pnl_amount = exit_price - entry_price
+        pnl_pct = (pnl_amount / entry_price) * 100
+        days_held = (pd.to_datetime(exit_date) - pd.to_datetime(entry_date)).days
+        
+        trades.append({
+            'ticker': ticker,
+            'company': company,
+            'entry_date': entry_date,
+            'entry_price': entry_price,
+            'entry_score': entry_score,
+            'entry_rsi': entry_rsi if pd.notna(entry_rsi) else 0,
+            'entry_rs_105': entry_rs_105 if pd.notna(entry_rs_105) else 0,
+            'entry_rs_55': entry_rs_55 if pd.notna(entry_rs_55) else 0,
+            'exit_date': exit_date,
+            'exit_price': exit_price,
+            'pnl_amount': pnl_amount,
+            'pnl_pct': pnl_pct,
+            'days_held': days_held
+        })
+        
+        entered_tickers.add(ticker)
+    
+    # Calculate summary metrics
+    if trades:
+        total_trades = len(trades)
+        winning_trades = sum(1 for t in trades if t['pnl_pct'] > 0)
+        win_rate = (winning_trades / total_trades) * 100
+        total_return_pct = sum(t['pnl_pct'] for t in trades)
+        avg_return_pct = total_return_pct / total_trades
+        avg_days_held = sum(t['days_held'] for t in trades) / total_trades
+        
+        best_trade = max(trades, key=lambda x: x['pnl_pct'])
+        worst_trade = min(trades, key=lambda x: x['pnl_pct'])
+        
+        summary = {
+            'total_trades': total_trades,
+            'winning_trades': winning_trades,
+            'losing_trades': total_trades - winning_trades,
+            'win_rate': win_rate,
+            'total_return_pct': total_return_pct,
+            'avg_return_pct': avg_return_pct,
+            'avg_days_held': avg_days_held,
+            'best_trade_pct': best_trade['pnl_pct'],
+            'best_trade_ticker': best_trade['ticker'],
+            'worst_trade_pct': worst_trade['pnl_pct'],
+            'worst_trade_ticker': worst_trade['ticker']
+        }
+    else:
+        summary = {}
+    
+    return {'trades': trades, 'summary': summary}
+
+
 # ==================== BACKTEST LOGIC ====================
 
 def run_backtest(ticker, duration_years, config):
@@ -1758,6 +1989,247 @@ def main():
                 st.balloons()
         
         st.markdown("---")
+        
+        # ===== SCANNER STRATEGY ANALYSIS =====
+        with st.expander("📊 Scanner Strategy Performance Analysis", expanded=False):
+            st.markdown("""
+            **Backtest your scanner strategy to measure its effectiveness**
+            
+            This feature simulates trading ALL stocks that appeared in your scanner results
+            with different score thresholds and exit strategies. See how profitable your scanner would have been!
+            
+            💡 **Use this to:** Validate scanner before automation, optimize score thresholds, compare exit strategies
+            """)
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                analysis_start = st.date_input(
+                    "Analysis Start Date",
+                    value=(datetime.now() - timedelta(days=30)).date(),
+                    help="Start date for strategy analysis",
+                    key="analysis_start"
+                )
+            
+            with col2:
+                analysis_end = st.date_input(
+                    "Analysis End Date",
+                    value=datetime.now().date(),
+                    help="End date for strategy analysis",
+                    key="analysis_end"
+                )
+            
+            col1, col2, col3 = st.columns(3)
+            
+            with col1:
+                analysis_score = st.slider(
+                    "Minimum Score Threshold",
+                    min_value=4,
+                    max_value=10,
+                    value=8,
+                    help="Only trade stocks with score ≥ this value"
+                )
+            
+            with col2:
+                analysis_exit = st.selectbox(
+                    "Exit Strategy",
+                    options=['supertrend', 'sma_break', 'fixed_days'],
+                    format_func=lambda x: {
+                        'supertrend': 'Supertrend Break (Default)',
+                        'sma_break': 'Price Below SMA',
+                        'fixed_days': 'Hold for X Days'
+                    }[x],
+                    help="How to determine when to exit trades"
+                )
+            
+            with col3:
+                if analysis_exit == 'fixed_days':
+                    analysis_hold_days = st.number_input(
+                        "Hold Days",
+                        min_value=1,
+                        max_value=60,
+                        value=10,
+                        help="Days to hold before exiting"
+                    )
+                elif analysis_exit == 'sma_break':
+                    analysis_sma_period = st.number_input(
+                        "SMA Period",
+                        min_value=5,
+                        max_value=50,
+                        value=21,
+                        help="Exit when price closes below this SMA"
+                    )
+                else:
+                    st.markdown("<br>", unsafe_allow_html=True)
+                    st.caption("Exits on Supertrend flip")
+            
+            st.markdown("---")
+            
+            if st.button("🚀 Run Strategy Analysis", type="primary"):
+                start_str = analysis_start.strftime('%Y-%m-%d')
+                end_str = analysis_end.strftime('%Y-%m-%d')
+                
+                st.info(f"📊 Analyzing scanner strategy from {start_str} to {end_str}...")
+                
+                # Run analysis
+                hold_days = analysis_hold_days if analysis_exit == 'fixed_days' else 10
+                sma_period = analysis_sma_period if analysis_exit == 'sma_break' else 21
+                
+                with st.spinner("Processing trades... This may take a few minutes..."):
+                    analysis_result = analyze_scanner_strategy(
+                        start_date=start_str,
+                        end_date=end_str,
+                        score_threshold=analysis_score,
+                        exit_strategy=analysis_exit,
+                        hold_days=hold_days,
+                        sma_period=sma_period
+                    )
+                
+                trades = analysis_result['trades']
+                summary = analysis_result['summary']
+                
+                if not trades:
+                    st.warning("⚠️ No trades found for the selected criteria. Try lowering the score threshold or expanding the date range.")
+                else:
+                    st.success(f"✅ Analysis complete! Found {len(trades)} trades.")
+                    
+                    # ===== SUMMARY METRICS =====
+                    st.markdown("### 📈 Strategy Performance Summary")
+                    
+                    col1, col2, col3, col4 = st.columns(4)
+                    
+                    with col1:
+                        st.metric("Total Trades", summary['total_trades'])
+                    
+                    with col2:
+                        st.metric("Win Rate", f"{summary['win_rate']:.1f}%")
+                    
+                    with col3:
+                        st.metric("Total Return", f"{summary['total_return_pct']:+.2f}%")
+                    
+                    with col4:
+                        st.metric("Avg Return/Trade", f"{summary['avg_return_pct']:+.2f}%")
+                    
+                    col1, col2, col3, col4 = st.columns(4)
+                    
+                    with col1:
+                        st.metric("Winning Trades", summary['winning_trades'])
+                    
+                    with col2:
+                        st.metric("Losing Trades", summary['losing_trades'])
+                    
+                    with col3:
+                        st.metric("Avg Days Held", f"{summary['avg_days_held']:.1f}")
+                    
+                    with col4:
+                        exit_strategy_name = {
+                            'supertrend': 'Supertrend',
+                            'sma_break': f'{sma_period}-SMA',
+                            'fixed_days': f'{hold_days} Days'
+                        }[analysis_exit]
+                        st.metric("Exit Strategy", exit_strategy_name)
+                    
+                    st.markdown("---")
+                    
+                    # ===== DETAILED TRADE LOG =====
+                    st.markdown("### 📋 Detailed Trade Log")
+                    
+                    trades_df = pd.DataFrame(trades)
+                    trades_df_display = trades_df[[
+                        'ticker', 'company', 'entry_date', 'entry_price', 'entry_score',
+                        'exit_date', 'exit_price', 'pnl_pct', 'days_held'
+                    ]].copy()
+                    
+                    # Format columns
+                    trades_df_display['entry_price'] = trades_df_display['entry_price'].apply(lambda x: f"₹{x:.2f}")
+                    trades_df_display['exit_price'] = trades_df_display['exit_price'].apply(lambda x: f"₹{x:.2f}")
+                    trades_df_display['pnl_pct'] = trades_df_display['pnl_pct'].apply(lambda x: f"{x:+.2f}%")
+                    
+                    trades_df_display.columns = [
+                        'Ticker', 'Company', 'Entry Date', 'Entry Price', 'Entry Score',
+                        'Exit Date', 'Exit Price', 'P&L %', 'Days Held'
+                    ]
+                    
+                    st.dataframe(
+                        trades_df_display,
+                        use_container_width=True,
+                        height=400
+                    )
+                    
+                    # Export
+                    csv = trades_df.to_csv(index=False)
+                    st.download_button(
+                        label="📥 Download Trade Log as CSV",
+                        data=csv,
+                        file_name=f"scanner_strategy_analysis_{start_str}_to_{end_str}.csv",
+                        mime="text/csv"
+                    )
+                    
+                    st.markdown("---")
+                    
+                    # ===== TOP/BOTTOM PERFORMERS =====
+                    st.markdown("### 🏆 Top & Bottom Performers")
+                    
+                    col1, col2 = st.columns(2)
+                    
+                    with col1:
+                        st.markdown("**🥇 Best Trades (Top 10)**")
+                        best_trades = sorted(trades, key=lambda x: x['pnl_pct'], reverse=True)[:10]
+                        best_df = pd.DataFrame([{
+                            'Ticker': t['ticker'],
+                            'P&L %': f"{t['pnl_pct']:+.2f}%",
+                            'Days': t['days_held']
+                        } for t in best_trades])
+                        st.dataframe(best_df, use_container_width=True, height=300)
+                    
+                    with col2:
+                        st.markdown("**📉 Worst Trades (Bottom 10)**")
+                        worst_trades = sorted(trades, key=lambda x: x['pnl_pct'])[:10]
+                        worst_df = pd.DataFrame([{
+                            'Ticker': t['ticker'],
+                            'P&L %': f"{t['pnl_pct']:+.2f}%",
+                            'Days': t['days_held']
+                        } for t in worst_trades])
+                        st.dataframe(worst_df, use_container_width=True, height=300)
+                    
+                    st.markdown("---")
+                    
+                    # ===== THRESHOLD COMPARISON =====
+                    st.markdown("### 🔍 Score Threshold Comparison")
+                    st.caption("Compare different score thresholds to find the optimal entry criteria")
+                    
+                    if st.button("Run Threshold Comparison (≥7, ≥8, ≥9, ≥10)"):
+                        comparison_results = []
+                        
+                        for threshold in [7, 8, 9, 10]:
+                            with st.spinner(f"Testing threshold ≥{threshold}..."):
+                                result = analyze_scanner_strategy(
+                                    start_date=start_str,
+                                    end_date=end_str,
+                                    score_threshold=threshold,
+                                    exit_strategy=analysis_exit,
+                                    hold_days=hold_days,
+                                    sma_period=sma_period
+                                )
+                                
+                                if result['summary']:
+                                    comparison_results.append({
+                                        'Score Threshold': f'≥{threshold}',
+                                        'Total Trades': result['summary']['total_trades'],
+                                        'Win Rate %': f"{result['summary']['win_rate']:.1f}%",
+                                        'Total Return %': f"{result['summary']['total_return_pct']:+.2f}%",
+                                        'Avg Return %': f"{result['summary']['avg_return_pct']:+.2f}%",
+                                        'Avg Days Held': f"{result['summary']['avg_days_held']:.1f}"
+                                    })
+                        
+                        if comparison_results:
+                            comparison_df = pd.DataFrame(comparison_results)
+                            st.dataframe(comparison_df, use_container_width=True)
+                            
+                            st.info("💡 **Tip:** Higher thresholds = fewer trades but potentially higher quality. Look for the threshold with best win rate and avg return combination.")
+        
+        st.markdown("---")
+
         
         # Get database stats
         stats = db_manager.db.get_stats()
