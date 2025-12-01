@@ -1,5 +1,5 @@
 # Institutional Scanner - Progress Summary
-**Last Updated:** 2025-11-30 23:00 IST
+**Last Updated:** 2025-12-01 12:22 IST
 
 ## ✅ Completed Phases
 
@@ -28,36 +28,49 @@
    - Realistic demo data patterns
    - Period summaries with daily averages
 
-### Phase 3: Advanced Backtesting ✅ (Core Complete)
-**Implemented:**
-1. **Enhanced Buy Signal** - ALL scanner criteria must be met:
-   - ✅ Trend: Price > 50 SMA
-   - ✅ Trend: Price > 200 SMA
-   - ✅ Momentum: RSI > threshold
-   - ✅ RS 105 > threshold (configurable)
-   - ✅ RS 55 > threshold (configurable)
+### Phase 3: Advanced Backtesting ✅ **COMPLETE**
+**All Features Implemented & Verified:**
+1. **Enhanced Buy Signal with Multiple Entry Modes:**
+   - **Standard Mode** (Default): Trend + RSI + (RS105 OR RS55)
+   - **Strict Mode**: ALL criteria must be met
+   - **Relaxed Mode**: Trend + (RSI OR any RS metric)
 
-2. **Improved Trade Analysis**
-   - Entry conditions in trade log (RSI, RS105, RS55)
-   - Days held metric
-   - Average days held calculation
-   - Strategy details banner
+2. **Proper Supertrend Exit Logic**
+   - Fixed to use direction flip (bullish → bearish) instead of price crossover
+   - Eliminates premature exits from noise
+   - Proper trailing stop behavior
 
-3. **Configuration**
+3. **Re-entry Cooldown System**
+   - Configurable cooldown period (1-10 days, default 3)
+   - Prevents rapid re-entries and whipsaws
+   - User adjustable via sidebar
+
+4. **Enhanced Trade Analysis**
+   - Entry conditions displayed (RSI, RS105, RS55)
+   - Days held for each trade
+   - Average holding period calculation
+   - Strategy mode shown in results
+
+5. **Full Configuration Control**
    - RS 105 threshold slider (0-15, default 5)
    - RS 55 threshold slider (0-10, default 3)
+   - Entry mode selector (Standard/Strict/Relaxed)
+   - Re-entry cooldown slider
    - All parameters adjustable via sidebar
 
-4. **Bug Fixes**
+6. **Bug Fixes**
    - Fixed out-of-bounds error in RS calculation
    - Date-based alignment for stock vs Nifty data
    - Division by zero protection
+   - Supertrend direction flip logic
+
+**Optional Items (Deferred):**
+- Score-based backtesting tab
+- Criterion weighting system
 
 ## 🔄 In Progress
 
-### Phase 3: Advanced Backtesting (Optional Remaining)
-- [ ] Score-based backtesting tab
-- [ ] Criterion weighting system
+### Phase 4: Historical Tracking & Reports
 
 ## 📋 Planned Phases
 
