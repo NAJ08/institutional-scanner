@@ -1285,13 +1285,17 @@ def run_historical_backfill_fast(universe_df, config, start_date, end_date):
     
     # ===== STEP 2: Extract scanner results for each date =====
     st.markdown("### 🔍 Step 2: Extracting scanner results for each date")
+    st.info(f"Processing {len(dates_to_process)} dates using cached data...")
     
     total_results_saved = 0
     progress_bar = st.progress(0)
     status_text = st.empty()
+    results_counter = st.empty()
     
     for date_idx, scan_date_str in enumerate(dates_to_process):
-        status_text.text(f"Processing {scan_date_str} ({date_idx+1}/{len(dates_to_process)})...")
+        # Update status
+        status_text.markdown(f"**Date:** {scan_date_str} | **Progress:** {date_idx+1}/{len(dates_to_process)}")
+        
         scan_date = pd.to_datetime(scan_date_str)
         
         # Run scanner using cached data
@@ -1369,11 +1373,17 @@ def run_historical_backfill_fast(universe_df, config, start_date, end_date):
             results_df = pd.DataFrame(results)
             rows_saved = db_manager.db.save_scanner_results(results_df, scan_date_str)
             total_results_saved += rows_saved
+            results_counter.success(f"✅ Saved {len(results)} stocks for {scan_date_str} | **Total saved: {total_results_saved}**")
+        else:
+            results_counter.warning(f"⚠️ No stocks found for {scan_date_str}")
         
+        # Update progress bar
         progress_bar.progress((date_idx + 1) / len(dates_to_process))
     
+    # Final cleanup
     progress_bar.empty()
     status_text.empty()
+    results_counter.empty()
     
     return {
         'dates_processed': len(dates_to_process),
@@ -2373,9 +2383,19 @@ def main():
             
             st.markdown("---")
             
-            if st.button("🚀 Run Historical Backfill", type="primary"):
+            if st.button("🔄 Run Backfill", type="primary"):
                 start_str = backfill_start.strftime('%Y-%m-%d')
                 end_str = backfill_end.strftime('%Y-%m-%d')
+                
+                # Create lenient config for backfill (we can filter later in analysis)
+                backfill_config = {
+                    'min_score': 4,  # Very lenient - capture more stocks
+                    'rs_105_threshold': 0,  # No RS filter during backfill
+                    'rs_55_threshold': 0,   # Filter in strategy analysis instead
+                    'max_rsi': 75,
+                    'use_supertrend': True,
+                    'use_sma_filter': True
+                }
                 
                 # Calculate business days
                 business_days = len(pd.bdate_range(start=start_str, end=end_str))
@@ -2384,7 +2404,7 @@ def main():
                 st.warning("⏳ This may take several minutes. Please don't navigate away...")
                 
                 # Run backfill
-                summary = run_historical_backfill_fast(universe_df, config, start_str, end_str)
+                summary = run_historical_backfill_fast(universe_df, backfill_config, start_str, end_str)
                 
                 # Show results
                 st.success("✅ Historical backfill complete!")
