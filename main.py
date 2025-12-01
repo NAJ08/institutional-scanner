@@ -1451,17 +1451,26 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
     if results.empty:
         return {'trades': [], 'summary': {}}
     
-    # Group by ticker and find first appearance (entry point)
+    # Track trades and exits for re-entry logic
     trades = []
-    entered_tickers = set()
+    ticker_last_exit = {}  # Track last exit date for each ticker
     
     results_sorted = results.sort_values('scan_date')
     
     for _, row in results_sorted.iterrows():
         ticker = row['ticker']
+        scan_date = row['scan_date']
         
-        # Only enter once per ticker (use first appearance)
-        if ticker in entered_tickers:
+        # Check if we can enter: either never entered before, or exited previously
+        can_enter = True
+        if ticker in ticker_last_exit:
+            # Can only re-enter if scanner date is AFTER last exit date
+            last_exit = pd.to_datetime(ticker_last_exit[ticker])
+            current_scan = pd.to_datetime(scan_date)
+            if current_scan <= last_exit:
+                can_enter = False
+        
+        if not can_enter:
             continue
         
         entry_date = row['scan_date']
@@ -1504,7 +1513,9 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
             'days_held': days_held
         })
         
-        entered_tickers.add(ticker)
+        # Update last exit date for this ticker to allow future re-entries
+        ticker_last_exit[ticker] = exit_date
+
     
     # Calculate summary metrics
     if trades:
