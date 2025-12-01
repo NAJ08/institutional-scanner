@@ -2387,15 +2387,9 @@ def main():
                 start_str = backfill_start.strftime('%Y-%m-%d')
                 end_str = backfill_end.strftime('%Y-%m-%d')
                 
-                # Create lenient config for backfill (we can filter later in analysis)
-                backfill_config = {
-                    'min_score': 4,  # Very lenient - capture more stocks
-                    'rs_105_threshold': 0,  # No RS filter during backfill
-                    'rs_55_threshold': 0,   # Filter in strategy analysis instead
-                    'max_rsi': 75,
-                    'use_supertrend': True,
-                    'use_sma_filter': True
-                }
+                # Use the SAME config as daily scanner (from sidebar)
+                # This ensures backfill matches what the scanner would have found on those dates
+                backfill_config = config  # Use the config from sidebar
                 
                 # Calculate business days
                 business_days = len(pd.bdate_range(start=start_str, end=end_str))
