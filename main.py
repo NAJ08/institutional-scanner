@@ -1558,16 +1558,14 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         entry_rs_55 = row['rs_55']
         company = row['company']
         
-        # ===== RS FILTER: Only trade stocks with decent RS =====
-        # Skip stocks with weak relative strength (RS = 0 or very low)
-        if pd.notna(entry_rs_105) and entry_rs_105 > 0:
-            # Has valid RS105, use it
-            pass
-        elif pd.notna(entry_rs_55) and entry_rs_55 > 0:
-            # No RS105 but has RS55, use it
-            pass
-        else:
-            # Both RS are 0 or invalid - SKIP this stock
+        # ===== RS FILTER: Only trade stocks with BOTH RS values positive =====
+        # Skip stocks with weak relative strength on either timeframe
+        # BOTH RS105 and RS55 must be > 0 for strong momentum
+        has_valid_rs105 = pd.notna(entry_rs_105) and entry_rs_105 > 0
+        has_valid_rs55 = pd.notna(entry_rs_55) and entry_rs_55 > 0
+        
+        if not (has_valid_rs105 and has_valid_rs55):
+            # Skip if either RS is 0 or invalid
             continue
         
         # Get entry price from cached data
