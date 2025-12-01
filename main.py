@@ -1463,7 +1463,8 @@ def find_exit_date(ticker, entry_date, exit_strategy, hold_days=10, sma_period=2
         return exit_date.strftime('%Y-%m-%d'), exit_price, f'Error ({str(e)[:20]}...)'
 
 
-def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21, debug_mode=False):
+def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strategy='supertrend', hold_days=10, sma_period=21, 
+                             stop_loss_pct=0, trailing_stop_pct=0, debug_mode=False):
     """
     Analyze scanner strategy performance by simulating trades on historical scanner results
     
@@ -1474,6 +1475,8 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         exit_strategy: 'fixed_days', 'supertrend', or 'sma_break'
         hold_days: Days to hold for fixed_days strategy
         sma_period: SMA period for sma_break strategy
+        stop_loss_pct: Fixed stop-loss percentage (0 = disabled, e.g. 3.0 for 3%)
+        trailing_stop_pct: Trailing stop-loss percentage (0 = disabled, e.g. 3.0 for 3%)
         debug_mode: If True, show detailed debugging for first 5 trades
     
     Returns:
@@ -1572,72 +1575,116 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         # ===== Find exit using cached data =====
         show_debug = debug_mode and debug_count < 5
         
-        if exit_strategy == 'fixed_days':
-            exit_idx = min(entry_idx + hold_days, len(df) - 1)
-            exit_date = df.index[exit_idx]
-            exit_price = df.iloc[exit_idx]['Close']
-            exit_reason = f'{hold_days}D Hold'
+        # ===== STOP-LOSS CHECKS (Priority: Check these FIRST) =====
+        exit_found = False
+        exit_date = None
+        exit_price = None
+        exit_reason = None
         
-        elif exit_strategy == 'supertrend':
-            if show_debug:
-                st.write(f"### 🔍 Debug: {ticker} (Trade #{debug_count + 1})")
-                st.write(f"Entry: {entry_date} @ ₹{entry_price:.2f}, Score: {entry_score}")
+        # Check stop-loss day by day
+        if stop_loss_pct > 0 or trailing_stop_pct > 0:
+            highest_price = entry_price  # Track for trailing stop
             
-            # Check if Supertrend exists
-            if 'Supertrend_Direction' not in df.columns:
-                exit_idx = min(entry_idx + 10, len(df) - 1)
+            for i in range(entry_idx, min(entry_idx + 90, len(df))):
+                current_price = df.iloc[i]['Close']
+                current_date = df.index[i]
+                
+                # Update highest price for trailing stop
+                if current_price > highest_price:
+                    highest_price = current_price
+                
+                # Check fixed stop-loss
+                if stop_loss_pct > 0:
+                    loss_pct = ((current_price - entry_price) / entry_price) * 100
+                    if loss_pct < -stop_loss_pct:
+                        exit_date = current_date
+                        exit_price = current_price
+                        days_held = (exit_date - entry_dt).days
+                        exit_reason = f'Stop-Loss ({days_held}D)'
+                        exit_found = True
+                        if show_debug:
+                            st.error(f"🛑 Stop-Loss hit: {loss_pct:.2f}% < -{stop_loss_pct}%")
+                        break
+                
+                # Check trailing stop-loss
+                if trailing_stop_pct > 0 and not exit_found:
+                    trailing_loss = ((current_price - highest_price) / highest_price) * 100
+                    if trailing_loss < -trailing_stop_pct:
+                        exit_date = current_date
+                        exit_price = current_price
+                        days_held = (exit_date - entry_dt).days
+                        exit_reason = f'Trailing Stop ({days_held}D)'
+                        exit_found = True
+                        if show_debug:
+                            st.warning(f"📉 Trailing Stop hit: {trailing_loss:.2f}% from peak ₹{highest_price:.2f}")
+                        break
+        
+        # ===== If no stop-loss exit, use selected exit strategy =====
+        if not exit_found:
+            if exit_strategy == 'fixed_days':
+                exit_idx = min(entry_idx + hold_days, len(df) - 1)
                 exit_date = df.index[exit_idx]
                 exit_price = df.iloc[exit_idx]['Close']
-                exit_reason = 'No ST Data (10D)'
+                exit_reason = f'{hold_days}D Hold'
+            
+            elif exit_strategy == 'supertrend':
                 if show_debug:
-                    st.warning(f"❌ Supertrend column missing")
-            else:
-                # Look for Supertrend flip
-                exit_found = False
-                for i in range(entry_idx + 1, min(entry_idx + 90, len(df))):
-                    prev_dir = df.iloc[i-1]['Supertrend_Direction']
-                    curr_dir = df.iloc[i]['Supertrend_Direction']
+                    st.write(f"### 🔍 Debug: {ticker} (Trade #{debug_count + 1})")
+                    st.write(f"Entry: {entry_date} @ ₹{entry_price:.2f}, Score: {entry_score}")
+                
+                # Check if Supertrend exists
+                if 'Supertrend_Direction' not in df.columns:
+                    exit_idx = min(entry_idx + 10, len(df) - 1)
+                    exit_date = df.index[exit_idx]
+                    exit_price = df.iloc[exit_idx]['Close']
+                    exit_reason = 'No ST Data (10D)'
+                    if show_debug:
+                        st.warning(f"❌ Supertrend column missing")
+                else:
+                    # Look for Supertrend flip
+                    for i in range(entry_idx + 1, min(entry_idx + 90, len(df))):
+                        prev_dir = df.iloc[i-1]['Supertrend_Direction']
+                        curr_dir = df.iloc[i]['Supertrend_Direction']
+                        
+                        if pd.notna(prev_dir) and pd.notna(curr_dir):
+                            if curr_dir == -1 and prev_dir == 1:
+                                exit_date = df.index[i]
+                                exit_price = df.iloc[i]['Close']
+                                days_held = (exit_date - entry_dt).days
+                                exit_reason = f'ST Flip ({days_held}D)'
+                                if show_debug:
+                                    st.success(f"✅ ST Flip: {exit_date.date()} @ ₹{exit_price:.2f} ({days_held} days)")
+                                break
                     
-                    if pd.notna(prev_dir) and pd.notna(curr_dir):
-                        if curr_dir == -1 and prev_dir == 1:
+                    # No flip found
+                    if exit_date is None:
+                        exit_idx = min(entry_idx + 60, len(df) - 1)
+                        exit_date = df.index[exit_idx]
+                        exit_price = df.iloc[exit_idx]['Close']
+                        days_held = (exit_date - entry_dt).days
+                        exit_reason = f'No ST Flip ({days_held}D)'
+                        if show_debug:
+                            st.warning(f"⚠️ No ST flip in 60 days, exiting @ ₹{exit_price:.2f}")
+            
+            elif exit_strategy == 'sma_break':
+                df[f'SMA_{sma_period}'] = df['Close'].rolling(window=sma_period).mean()
+                
+                for i in range(entry_idx, min(entry_idx + 90, len(df))):
+                    if pd.notna(df.iloc[i][f'SMA_{sma_period}']):
+                        if df.iloc[i]['Close'] < df.iloc[i][f'SMA_{sma_period}']:
                             exit_date = df.index[i]
                             exit_price = df.iloc[i]['Close']
                             days_held = (exit_date - entry_dt).days
-                            exit_reason = f'ST Flip ({days_held}D)'
-                            exit_found = True
-                            if show_debug:
-                                st.success(f"✅ ST Flip: {exit_date.date()} @ ₹{exit_price:.2f} ({days_held} days)")
+                            exit_reason = f'SMA Break ({days_held}D)'
                             break
                 
-                if not exit_found:
+                # No SMA break
+                if exit_date is None:
                     exit_idx = min(entry_idx + 60, len(df) - 1)
                     exit_date = df.index[exit_idx]
                     exit_price = df.iloc[exit_idx]['Close']
                     days_held = (exit_date - entry_dt).days
-                    exit_reason = f'No ST Flip ({days_held}D)'
-                    if show_debug:
-                        st.warning(f"⚠️ No ST flip in 60 days, exiting @ ₹{exit_price:.2f}")
-        
-        elif exit_strategy == 'sma_break':
-            df[f'SMA_{sma_period}'] = df['Close'].rolling(window=sma_period).mean()
-            
-            exit_found = False
-            for i in range(entry_idx, min(entry_idx + 90, len(df))):
-                if pd.notna(df.iloc[i][f'SMA_{sma_period}']):
-                    if df.iloc[i]['Close'] < df.iloc[i][f'SMA_{sma_period}']:
-                        exit_date = df.index[i]
-                        exit_price = df.iloc[i]['Close']
-                        days_held = (exit_date - entry_dt).days
-                        exit_reason = f'SMA Break ({days_held}D)'
-                        exit_found = True
-                        break
-            
-            if not exit_found:
-                exit_idx = min(entry_idx + 60, len(df) - 1)
-                exit_date = df.index[exit_idx]
-                exit_price = df.iloc[exit_idx]['Close']
-                days_held = (exit_date - entry_dt).days
-                exit_reason = f'No SMA Break ({days_held}D)'
+                    exit_reason = f'No SMA Break ({days_held}D)'
         
         # Calculate P&L
         pnl_amount = exit_price - entry_price
@@ -2252,6 +2299,30 @@ def main():
                     st.markdown("<br>", unsafe_allow_html=True)
                     st.caption("Exits on Supertrend flip")
             
+            # ===== STOP-LOSS PARAMETERS =====
+            st.markdown("**🛡️ Risk Management (Optional)**")
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                stop_loss_pct = st.slider(
+                    "Fixed Stop-Loss %",
+                    min_value=0.0,
+                    max_value=10.0,
+                    value=3.0,
+                    step=0.5,
+                    help="Exit if loss exceeds this % (0 = disabled). Recommended: 3-4%"
+                )
+            
+            with col2:
+                trailing_stop_pct = st.slider(
+                    "Trailing Stop %",
+                    min_value=0.0,
+                    max_value=10.0,
+                    value=0.0,
+                    step=0.5,
+                    help="Exit if price drops this % from peak (0 = disabled). Protects profits."
+                )
+            
             st.markdown("---")
             
             if st.button("🚀 Run Strategy Analysis", type="primary"):
@@ -2271,7 +2342,9 @@ def main():
                         score_threshold=analysis_score,
                         exit_strategy=analysis_exit,
                         hold_days=hold_days,
-                        sma_period=sma_period
+                        sma_period=sma_period,
+                        stop_loss_pct=stop_loss_pct,
+                        trailing_stop_pct=trailing_stop_pct
                     )
                 
                 trades = analysis_result['trades']
