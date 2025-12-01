@@ -1586,7 +1586,7 @@ def main():
     display_fii_dii_data()
     
     # ==================== TABS ====================
-    tab1, tab2, tab3 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab", "📁 Historical Reports"])
+    tab1, tab2, tab3, tab4 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab", "📁 Historical Reports", "📊 My Positions"])
     
     # TAB 1: SCANNER
     with tab1:
@@ -1921,6 +1921,319 @@ def main():
                     st.info(f"No results found for date range {start_str} to {end_str}")
             else:
                 st.info("No historical data available. Run scanner with auto-save to start tracking!")
+    
+    # TAB 4: MY POSITIONS
+    with tab4:
+        st.header("📊 My Trading Positions")
+        
+        # ===== ADD NEW POSITION =====
+        st.markdown("### ➕ Add New Position")
+        
+        with st.form("add_position_form"):
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                position_ticker = st.text_input(
+                    "Ticker Symbol (without .NS)",
+                    placeholder="e.g., TCS, INFY, RELIANCE",
+                    help="Enter stock symbol"
+                )
+                
+                # Auto-fill company name from universe
+                company_name = ""
+                if position_ticker:
+                    match = universe_df[universe_df['Symbol'] == position_ticker.upper()]
+                    if not match.empty:
+                        company_name = match.iloc[0]['Company Name']
+                
+                position_company = st.text_input(
+                    "Company Name",
+                    value=company_name,
+                    help="Auto-filled from Nifty 500, or enter manually"
+                )
+                
+                position_entry_date = st.date_input(
+                    "Entry Date",
+                    value=datetime.now().date(),
+                    help="Date you bought the stock"
+                )
+            
+            with col2:
+                position_entry_price = st.number_input(
+                    "Entry Price (₹)",
+                    min_value=0.01,
+                    value=100.0,
+                    step=0.01,
+                    help="Price at which you bought"
+                )
+                
+                position_quantity = st.number_input(
+                    "Quantity",
+                    min_value=1,
+                    value=1,
+                    step=1,
+                    help="Number of shares"
+                )
+                
+                position_notes = st.text_area(
+                    "Notes (optional)",
+                    placeholder="Trade rationale, scanner score, etc.",
+                    help="Any notes about this position"
+                )
+            
+            submitted = st.form_submit_button("➕ Add Position", type="primary")
+            
+            if submitted:
+                if position_ticker and position_company:
+                    try:
+                        position_id = db_manager.db.add_position(
+                            ticker=position_ticker.upper(),
+                            company=position_company,
+                            entry_date=position_entry_date.strftime('%Y-%m-%d'),
+                            entry_price=position_entry_price,
+                            quantity=position_quantity,
+                            notes=position_notes
+                        )
+                        st.success(f"✅ Position added successfully! (ID: {position_id})")
+                        st.balloons()
+                    except Exception as e:
+                        st.error(f"❌ Error adding position: {e}")
+                else:
+                    st.warning("⚠️ Please fill in Ticker and Company Name")
+        
+        st.markdown("---")
+        
+        # ===== OPEN POSITIONS =====
+        st.markdown("### 💼 Open Positions")
+        
+        open_positions = db_manager.db.get_open_positions()
+        
+        if not open_positions.empty:
+            # Fetch current prices and calculate P&L
+            positions_with_pnl = []
+            
+            for _, pos in open_positions.iterrows():
+                ticker_yf = f"{pos['ticker']}.NS"
+                
+                try:
+                    # Fetch current price
+                    stock_data = yf.download(ticker_yf, period='1d', progress=False)
+                    if not stock_data.empty:
+                        stock_data = flatten_multiindex_columns(stock_data)
+                        current_price = stock_data['Close'].iloc[-1]
+                    else:
+                        current_price = None
+                except:
+                    current_price = None
+                
+                # Calculate P&L
+                if current_price:
+                    unrealized_pnl = (current_price - pos['entry_price']) * pos['quantity']
+                    unrealized_pnl_pct = ((current_price - pos['entry_price']) / pos['entry_price']) * 100
+                else:
+                    unrealized_pnl = None
+                    unrealized_pnl_pct = None
+                
+                # Calculate days held
+                entry_date = pd.to_datetime(pos['entry_date'])
+                days_held = (datetime.now() - entry_date).days
+                
+                positions_with_pnl.append({
+                    'ID': pos['id'],
+                    'Ticker': pos['ticker'],
+                    'Company': pos['company'],
+                    'Entry Date': pos['entry_date'],
+                    'Entry Price': f"₹{pos['entry_price']:.2f}",
+                    'Quantity': pos['quantity'],
+                    'Current Price': f"₹{current_price:.2f}" if current_price else 'N/A',
+                    'Unrealized P&L': f"₹{unrealized_pnl:,.2f}" if unrealized_pnl else 'N/A',
+                    'P&L %': f"{unrealized_pnl_pct:+.2f}%" if unrealized_pnl_pct is not None else 'N/A',
+                    'Days Held': days_held,
+                    'Notes': pos['notes'] if pos['notes'] else '-'
+                })
+            
+            positions_df = pd.DataFrame(positions_with_pnl)
+            
+            # Display table
+            st.dataframe(
+                positions_df,
+                use_container_width=True,
+                height=400
+            )
+            
+            # Portfolio Summary
+            st.markdown("#### 📈 Portfolio Summary")
+            
+            # Calculate totals
+            valid_positions = [p for p in positions_with_pnl if p['Unrealized P&L'] != 'N/A']
+            
+            if valid_positions:
+                total_investment = sum([
+                    open_positions[open_positions['id'] == p['ID']].iloc[0]['entry_price'] * 
+                    open_positions[open_positions['id'] == p['ID']].iloc[0]['quantity']
+                    for p in valid_positions
+                ])
+                
+                total_current_value = sum([
+                    float(p['Current Price'].replace('₹', '').replace(',', '')) * 
+                    open_positions[open_positions['id'] == p['ID']].iloc[0]['quantity']
+                    for p in valid_positions
+                ])
+                
+                total_unrealized_pnl = total_current_value - total_investment
+                total_pnl_pct = (total_unrealized_pnl / total_investment) * 100 if total_investment > 0 else 0
+                
+                col1, col2, col3, col4 = st.columns(4)
+                
+                with col1:
+                    st.metric("Total Positions", len(open_positions))
+                
+                with col2:
+                    st.metric("Investment Value", f"₹{total_investment:,.2f}")
+                
+                with col3:
+                    st.metric("Current Value", f"₹{total_current_value:,.2f}")
+                
+                with col4:
+                    st.metric(
+                        "Total P&L",
+                        f"₹{total_unrealized_pnl:,.2f}",
+                        f"{total_pnl_pct:+.2f}%"
+                    )
+            
+            # Close Position Section
+            st.markdown("#### 🔒 Close Position")
+            
+            col1, col2, col3 = st.columns([2, 2, 1])
+            
+            with col1:
+                position_to_close = st.selectbox(
+                    "Select Position to Close",
+                    options=[(p['ID'], f"{p['Ticker']} - {p['Company']}") for p in positions_with_pnl],
+                    format_func=lambda x: x[1]
+                )
+            
+            with col2:
+                close_price = st.number_input(
+                    "Exit Price (₹)",
+                    min_value=0.01,
+                    value=100.0,
+                    step=0.01
+                )
+            
+            with col3:
+                st.markdown("<br>", unsafe_allow_html=True)
+                if st.button("🔒 Close Position", type="secondary"):
+                    try:
+                        close_date = datetime.now().strftime('%Y-%m-%d')
+                        success = db_manager.db.close_position(
+                            position_id=position_to_close[0],
+                            exit_date=close_date,
+                            exit_price=close_price
+                        )
+                        if success:
+                            st.success("✅ Position closed successfully!")
+                            st.rerun()
+                        else:
+                            st.error("❌ Failed to close position")
+                    except Exception as e:
+                        st.error(f"❌ Error: {e}")
+        
+        else:
+            st.info("📭 No open positions. Add your first position using the form above!")
+        
+        st.markdown("---")
+        
+        # ===== CLOSED POSITIONS =====
+        st.markdown("### 📜 Closed Positions (Trade History)")
+        
+        # Date range filter
+        col1, col2 = st.columns(2)
+        with col1:
+            history_start = st.date_input(
+                "From Date",
+                value=(datetime.now() - timedelta(days=90)).date()
+            )
+        with col2:
+            history_end = st.date_input(
+                "To Date",
+                value=datetime.now().date()
+            )
+        
+        closed_positions = db_manager.db.get_closed_positions(
+            start_date=history_start.strftime('%Y-%m-%d'),
+            end_date=history_end.strftime('%Y-%m-%d')
+        )
+        
+        if not closed_positions.empty:
+            # Calculate realized P&L
+            closed_with_pnl = []
+            
+            for _, pos in closed_positions.iterrows():
+                realized_pnl = (pos['exit_price'] - pos['entry_price']) * pos['quantity']
+                realized_pnl_pct = ((pos['exit_price'] - pos['entry_price']) / pos['entry_price']) * 100
+                
+                entry_date = pd.to_datetime(pos['entry_date'])
+                exit_date = pd.to_datetime(pos['exit_date'])
+                days_held = (exit_date - entry_date).days
+                
+                closed_with_pnl.append({
+                    'Ticker': pos['ticker'],
+                    'Company': pos['company'],
+                    'Entry Date': pos['entry_date'],
+                    'Exit Date': pos['exit_date'],
+                    'Entry Price': f"₹{pos['entry_price']:.2f}",
+                    'Exit Price': f"₹{pos['exit_price']:.2f}",
+                    'Quantity': pos['quantity'],
+                    'Realized P&L': f"₹{realized_pnl:,.2f}",
+                    'P&L %': f"{realized_pnl_pct:+.2f}%",
+                    'Days Held': days_held,
+                    'Notes': pos['notes'] if pos['notes'] else '-'
+                })
+            
+            closed_df = pd.DataFrame(closed_with_pnl)
+            
+            st.dataframe(
+                closed_df,
+                use_container_width=True,
+                height=300
+            )
+            
+            # Trade Statistics
+            st.markdown("#### 📊 Trade Statistics")
+            
+            total_trades = len(closed_positions)
+            profitable_trades = sum([1 for p in closed_with_pnl if float(p['Realized P&L'].replace('₹', '').replace(',', '')) > 0])
+            win_rate = (profitable_trades / total_trades * 100) if total_trades > 0 else 0
+            
+            total_realized_pnl = sum([float(p['Realized P&L'].replace('₹', '').replace(',', '')) for p in closed_with_pnl])
+            avg_pnl_per_trade = total_realized_pnl / total_trades if total_trades > 0 else 0
+            avg_days_held = sum([p['Days Held'] for p in closed_with_pnl]) / total_trades if total_trades > 0 else 0
+            
+            col1, col2, col3, col4 = st.columns(4)
+            
+            with col1:
+                st.metric("Total Trades", total_trades)
+            
+            with col2:
+                st.metric("Win Rate", f"{win_rate:.1f}%")
+            
+            with col3:
+                st.metric("Total Realized P&L", f"₹{total_realized_pnl:,.2f}")
+            
+            with col4:
+                st.metric("Avg Days Held", f"{avg_days_held:.1f}")
+            
+            # Export option
+            csv = closed_df.to_csv(index=False)
+            st.download_button(
+                label="📥 Download Trade History as CSV",
+                data=csv,
+                file_name=f"trade_history_{history_start}_to_{history_end}.csv",
+                mime="text/csv"
+            )
+        else:
+            st.info("📭 No closed positions in selected date range")
 
 
 if __name__ == "__main__":
