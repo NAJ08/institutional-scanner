@@ -1585,7 +1585,8 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
         if stop_loss_pct > 0 or trailing_stop_pct > 0:
             highest_price = entry_price  # Track for trailing stop
             
-            for i in range(entry_idx, min(entry_idx + 90, len(df))):
+            # Start from NEXT day after entry (skip entry day where price = entry_price)
+            for i in range(entry_idx + 1, min(entry_idx + 90, len(df))):
                 current_price = df.iloc[i]['Close']
                 current_date = df.index[i]
                 
@@ -1596,20 +1597,20 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
                 # Check fixed stop-loss
                 if stop_loss_pct > 0:
                     loss_pct = ((current_price - entry_price) / entry_price) * 100
-                    if loss_pct < -stop_loss_pct:
+                    if loss_pct <= -stop_loss_pct:  # Changed < to <= to catch exact stop level
                         exit_date = current_date
                         exit_price = current_price
                         days_held = (exit_date - entry_dt).days
                         exit_reason = f'Stop-Loss ({days_held}D)'
                         exit_found = True
                         if show_debug:
-                            st.error(f"🛑 Stop-Loss hit: {loss_pct:.2f}% < -{stop_loss_pct}%")
+                            st.error(f"🛑 Stop-Loss hit: {loss_pct:.2f}% ≤ -{stop_loss_pct}%")
                         break
                 
                 # Check trailing stop-loss
                 if trailing_stop_pct > 0 and not exit_found:
                     trailing_loss = ((current_price - highest_price) / highest_price) * 100
-                    if trailing_loss < -trailing_stop_pct:
+                    if trailing_loss <= -trailing_stop_pct:  # Changed < to <=
                         exit_date = current_date
                         exit_price = current_price
                         days_held = (exit_date - entry_dt).days
