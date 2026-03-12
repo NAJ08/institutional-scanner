@@ -24,7 +24,7 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
         
-        # Table 1: Scanner Results
+        # Table 1: Scanner Results (with new risk-adjusted columns)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS scanner_results (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,10 +41,29 @@ class DatabaseManager:
                 inst_hold_pct REAL,
                 score INTEGER,
                 tags TEXT,
+                sharpe REAL,
+                sortino REAL,
+                gms REAL,
+                final_score REAL,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(scan_date, ticker)
             )
         """)
+        
+        # Migration: Add new columns if they don't exist (for existing databases)
+        new_columns = [
+            ('sharpe', 'REAL'),
+            ('sortino', 'REAL'),
+            ('gms', 'REAL'),
+            ('final_score', 'REAL')
+        ]
+        
+        for col_name, col_type in new_columns:
+            try:
+                cursor.execute(f"ALTER TABLE scanner_results ADD COLUMN {col_name} {col_type}")
+            except sqlite3.OperationalError:
+                # Column already exists
+                pass
         
         # Create index for faster date queries
         cursor.execute("""
@@ -113,11 +132,19 @@ class DatabaseManager:
         
         for _, row in results_df.iterrows():
             try:
+                # Helper to safely get value, handling 'N/A' strings
+                def safe_get(col_name, default=None):
+                    val = row.get(col_name, default)
+                    if val == 'N/A' or pd.isna(val):
+                        return None
+                    return val
+                
                 conn.execute("""
                     INSERT OR REPLACE INTO scanner_results 
                     (scan_date, ticker, company, industry, price, rsi, rs_105, rs_55, 
-                     rs_sector, sector_vs_nifty, inst_hold_pct, score, tags)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     rs_sector, sector_vs_nifty, inst_hold_pct, score, tags,
+                     sharpe, sortino, gms, final_score)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     scan_date,
                     row['Ticker'],
@@ -125,13 +152,17 @@ class DatabaseManager:
                     row.get('Industry', ''),
                     row['Price'],
                     row['RSI'],
-                    row['RS(105)'] if row['RS(105)'] != 'N/A' else None,
-                    row['RS(55)'] if row['RS(55)'] != 'N/A' else None,
-                    row['RS(Sector)'] if row['RS(Sector)'] != 'N/A' else None,
-                    row['Sector_vs_Nifty'] if row['Sector_vs_Nifty'] != 'N/A' else None,
+                    safe_get('RS(105)'),
+                    safe_get('RS(55)'),
+                    safe_get('RS(Sector)'),
+                    safe_get('Sector_vs_Nifty'),
                     row['Inst_Hold_%'],
                     row['Score'],
-                    row['Tags']
+                    row['Tags'],
+                    safe_get('Sharpe'),
+                    safe_get('Sortino'),
+                    safe_get('GMS'),
+                    safe_get('Final_Score')
                 ))
                 rows_inserted += 1
             except Exception as e:

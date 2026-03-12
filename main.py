@@ -12,7 +12,37 @@ import requests
 from io import StringIO
 from datetime import datetime, timedelta
 import warnings
+import gc
+import time
 warnings.filterwarnings('ignore')
+
+
+def cleanup_yfinance_connections():
+    """
+    Clean up yfinance cached sessions and connections to prevent
+    'Too many open files' error (OSError: [Errno 24])
+    """
+    try:
+        # Clear yfinance cache if it exists
+        if hasattr(yf, 'shared') and hasattr(yf.shared, '_requests'):
+            try:
+                for session in yf.shared._requests.values():
+                    if hasattr(session, 'close'):
+                        session.close()
+                yf.shared._requests.clear()
+            except:
+                pass
+        
+        # Clear yfinance caching
+        try:
+            yf.utils.cache.clear()
+        except:
+            pass
+        
+        # Force garbage collection
+        gc.collect()
+    except:
+        pass
 
 # Database manager for persistence
 import db_manager
@@ -109,14 +139,16 @@ def get_sector_index(industry):
 # ==================== TECHNICAL ANALYSIS FUNCTIONS ====================
 
 def flatten_multiindex_columns(df):
-    """Flatten multi-index columns from batch yfinance download"""
+    """Flatten multi-index columns from yfinance download"""
     if isinstance(df.columns, pd.MultiIndex):
-        # For single ticker, just take the first level
-        if len(df.columns.levels[1]) == 1:
+        # Check if first level has standard OHLCV columns
+        first_level = df.columns.get_level_values(0).unique().tolist()
+        if any(col in first_level for col in ['Close', 'Open', 'High', 'Low', 'Volume']):
+            # Standard yfinance format - take first level (Price names)
             df.columns = df.columns.get_level_values(0)
         else:
-            # For multiple tickers, join the levels
-            df.columns = ['_'.join(col).strip() for col in df.columns.values]
+            # Non-standard format - try joining levels
+            df.columns = ['_'.join(str(c) for c in col).strip() for col in df.columns.values]
     return df
 
 def calculate_rsi(series, period=14):
@@ -250,6 +282,128 @@ def calculate_relative_strength(stock_df, benchmark_df, period=105):
         return round(rs, 2)
     except Exception as e:
         return None
+
+
+def calculate_sharpe_ratio(df, period=126, risk_free_rate=0.065):
+    """
+    Calculate annualized Sharpe Ratio
+    """
+    try:
+        if len(df) < period:
+            return None
+        
+        daily_returns = df['Close'].pct_change().iloc[-period:]
+        daily_returns = daily_returns.dropna()
+        
+        if len(daily_returns) < 10:
+            return None
+        
+        daily_rf = risk_free_rate / 252
+        excess_returns = daily_returns - daily_rf
+        std_dev = daily_returns.std()
+        
+        if std_dev == 0 or pd.isna(std_dev):
+            return None
+        
+        avg_excess_return = excess_returns.mean()
+        sharpe = (avg_excess_return / std_dev) * np.sqrt(252)
+        
+        return round(sharpe, 2)
+    except:
+        return None
+
+
+def calculate_sortino_ratio(df, period=126, risk_free_rate=0.065):
+    """
+    Calculate annualized Sortino Ratio (uses downside deviation only)
+    """
+    try:
+        if len(df) < period:
+            return None
+        
+        daily_returns = df['Close'].pct_change().iloc[-period:]
+        daily_returns = daily_returns.dropna()
+        
+        if len(daily_returns) < 10:
+            return None
+        
+        daily_rf = risk_free_rate / 252
+        excess_returns = daily_returns - daily_rf
+        negative_returns = daily_returns[daily_returns < 0]
+        
+        if len(negative_returns) < 3:
+            return None
+        
+        downside_dev = np.sqrt((negative_returns ** 2).mean())
+        
+        if downside_dev == 0 or pd.isna(downside_dev):
+            return None
+        
+        avg_excess_return = excess_returns.mean()
+        sortino = (avg_excess_return / downside_dev) * np.sqrt(252)
+        
+        return round(sortino, 2)
+    except:
+        return None
+
+
+def calculate_gms_score(rs_55, rs_105, sharpe_ratio, sortino_ratio):
+    """
+    Calculate Grand Master Score (GMS)
+    GMS = ((RS_55 + RS_105) / 2) × (Sharpe + Sortino)
+    """
+    try:
+        if rs_55 is None or rs_105 is None:
+            return None
+        if sharpe_ratio is None or sortino_ratio is None:
+            return None
+        if rs_55 <= 0 or rs_105 <= 0:
+            return None
+        
+        avg_rs = (rs_55 + rs_105) / 2
+        risk_adjusted_factor = sharpe_ratio + sortino_ratio
+        gms = avg_rs * risk_adjusted_factor
+        
+        return round(gms, 2)
+    except:
+        return None
+
+
+def calculate_final_score_ranks(df):
+    """
+    Calculate Final Score based on percentile ranks
+    Formula: Final Score = (RS55_rank × 0.25) + (RS105_rank × 0.25) + (Sortino_rank × 0.35) + (Sharpe_rank × 0.15)
+    """
+    try:
+        df = df.copy()
+        
+        def to_numeric_safe(series):
+            return pd.to_numeric(series.replace('N/A', np.nan), errors='coerce')
+        
+        rs55 = to_numeric_safe(df['RS(55)']) if 'RS(55)' in df.columns else pd.Series([np.nan] * len(df))
+        rs105 = to_numeric_safe(df['RS(105)']) if 'RS(105)' in df.columns else pd.Series([np.nan] * len(df))
+        sharpe = to_numeric_safe(df['Sharpe']) if 'Sharpe' in df.columns else pd.Series([np.nan] * len(df))
+        sortino = to_numeric_safe(df['Sortino']) if 'Sortino' in df.columns else pd.Series([np.nan] * len(df))
+        
+        rs55_rank = rs55.rank(pct=True, na_option='keep') * 100
+        rs105_rank = rs105.rank(pct=True, na_option='keep') * 100
+        sharpe_rank = sharpe.rank(pct=True, na_option='keep') * 100
+        sortino_rank = sortino.rank(pct=True, na_option='keep') * 100
+        
+        final_score = (
+            rs55_rank * 0.25 +
+            rs105_rank * 0.25 +
+            sortino_rank * 0.35 +
+            sharpe_rank * 0.15
+        )
+        
+        df['Final_Score'] = final_score.round(1)
+        df['Final_Score'] = df['Final_Score'].fillna('N/A')
+        
+        return df
+    except:
+        df['Final_Score'] = 'N/A'
+        return df
 
 def display_nifty_trend():
     """Display Nifty 50 Mid-Long Term Trend Widget"""
@@ -1056,6 +1210,7 @@ def run_scanner(universe_df, config, scan_date=None):
     scan_date: Optional date for historical scan (YYYY-MM-DD), defaults to None (uses latest data)
     """
     results = []
+    failed_stocks = []  # Track stocks that failed to scan
     total_stocks = len(universe_df)
     
     # Progress tracking
@@ -1092,6 +1247,11 @@ def run_scanner(universe_df, config, scan_date=None):
         company = row['Company Name']
         industry = row.get('Industry', 'Unknown')
         
+        # Periodic cleanup every 25 stocks to prevent file descriptor exhaustion
+        if idx > 0 and idx % 25 == 0:
+            cleanup_yfinance_connections()
+            time.sleep(0.1)  # Small delay to allow resources to be released
+        
         progress_bar.progress((idx + 1) / total_stocks)
         status_text.text(f"🔍 Scanning {idx + 1}/{total_stocks}: {company}")
         
@@ -1102,7 +1262,12 @@ def run_scanner(universe_df, config, scan_date=None):
             else:
                 stock_df = yf.download(ticker, start=start_date, end=end_date, auto_adjust=True, progress=False)
             
-            if stock_df.empty or len(stock_df) < config['sma_long']:
+            if stock_df.empty:
+                failed_stocks.append({'Ticker': ticker.replace('.NS', ''), 'Company': company, 'Reason': '❌ No data available'})
+                continue
+            
+            if len(stock_df) < config['sma_long']:
+                failed_stocks.append({'Ticker': ticker.replace('.NS', ''), 'Company': company, 'Reason': f'⚠️ Insufficient data ({len(stock_df)} days < {config["sma_long"]} required)'})
                 continue
             
             stock_df = flatten_multiindex_columns(stock_df)
@@ -1123,6 +1288,7 @@ def run_scanner(universe_df, config, scan_date=None):
             
             # Filter: Trend + Momentum
             if pd.isna(rsi) or pd.isna(sma_50) or pd.isna(sma_200):
+                failed_stocks.append({'Ticker': ticker.replace('.NS', ''), 'Company': company, 'Reason': '⚠️ Technical indicators unavailable'})
                 continue
             
             trend_ok = current_price > sma_50 and current_price > sma_200
@@ -1181,7 +1347,26 @@ def run_scanner(universe_df, config, scan_date=None):
                 score += 1
                 tags.append("🔥 Hot Momentum")
             
-            results.append({
+            # Calculate risk-adjusted metrics if enabled
+            sharpe_ratio = None
+            sortino_ratio = None
+            gms_score = None
+            
+            if config.get('use_risk_metrics', False):
+                sharpe_ratio = calculate_sharpe_ratio(
+                    stock_df, 
+                    period=config.get('sharpe_sortino_period', 126), 
+                    risk_free_rate=config.get('risk_free_rate', 0.065)
+                )
+                sortino_ratio = calculate_sortino_ratio(
+                    stock_df, 
+                    period=config.get('sharpe_sortino_period', 126), 
+                    risk_free_rate=config.get('risk_free_rate', 0.065)
+                )
+                gms_score = calculate_gms_score(rs_55, rs_105, sharpe_ratio, sortino_ratio)
+            
+            # Build result row
+            result_row = {
                 'Ticker': ticker.replace('.NS', ''),
                 'Company': company,
                 'Industry': industry,
@@ -1189,26 +1374,54 @@ def run_scanner(universe_df, config, scan_date=None):
                 'RSI': round(rsi, 1),
                 'RS(105)': rs_105 if rs_105 else 'N/A',
                 'RS(55)': rs_55 if rs_55 else 'N/A',
-                'RS(Sector)': rs_sector if rs_sector else 'N/A',
-                'Sector_vs_Nifty': sector_vs_nifty if sector_vs_nifty else 'N/A',
-                'Inst_Hold_%': round(inst_hold_pct, 1),
-                'Score': score,
-                'Tags': ' | '.join(tags) if tags else '-'
-            })
+            }
+            
+            # Add risk metrics columns if enabled
+            if config.get('use_risk_metrics', False):
+                result_row['Sharpe'] = round(sharpe_ratio, 2) if sharpe_ratio else 'N/A'
+                result_row['Sortino'] = round(sortino_ratio, 2) if sortino_ratio else 'N/A'
+                result_row['GMS'] = round(gms_score, 2) if gms_score else 'N/A'
+            
+            result_row['RS(Sector)'] = rs_sector if rs_sector else 'N/A'
+            result_row['Sector_vs_Nifty'] = sector_vs_nifty if sector_vs_nifty else 'N/A'
+            result_row['Inst_Hold_%'] = round(inst_hold_pct, 1)
+            result_row['Score'] = score
+            result_row['Tags'] = ' | '.join(tags) if tags else '-'
+            
+            results.append(result_row)
             
         except Exception as e:
-            # Skip problematic stocks silently
+            # Track failed stocks with error reason
+            failed_stocks.append({'Ticker': ticker.replace('.NS', ''), 'Company': company, 'Reason': f'🛑 Error: {str(e)[:50]}'})
             continue
     
     progress_bar.empty()
     status_text.empty()
+    
+    # Display failed stocks if any
+    if failed_stocks:
+        with st.expander(f"⚠️ Failed to Scan: {len(failed_stocks)} stocks (click to view)", expanded=False):
+            failed_df = pd.DataFrame(failed_stocks)
+            st.dataframe(failed_df, use_container_width=True, hide_index=True)
+            st.caption("💡 These stocks couldn't be analyzed. Common causes: delisted, insufficient trading history, or data source issues.")
     
     if not results:
         st.warning("⚠️ No stocks passed the filters. Try relaxing the criteria.")
         return pd.DataFrame()
     
     results_df = pd.DataFrame(results)
-    results_df = results_df.sort_values('Score', ascending=False).reset_index(drop=True)
+    
+    # Calculate Final Score if risk metrics are enabled
+    if config.get('use_risk_metrics', False):
+        results_df = calculate_final_score_ranks(results_df)
+        # Sort by Final Score (higher is better), handle 'N/A' values
+        results_df['_sort_key'] = pd.to_numeric(results_df['Final_Score'].replace('N/A', -1), errors='coerce')
+        results_df = results_df.sort_values('_sort_key', ascending=False).drop(columns=['_sort_key']).reset_index(drop=True)
+    else:
+        results_df = results_df.sort_values('Score', ascending=False).reset_index(drop=True)
+    
+    # Final cleanup to release all connections
+    cleanup_yfinance_connections()
     
     return results_df
 
@@ -1256,6 +1469,7 @@ def run_historical_backfill_fast(universe_df, config, start_date, end_date):
     download_end = pd.to_datetime(end_date) + pd.Timedelta(days=5)
     
     stock_data_cache = {}
+    failed_stocks = []  # Track failed stock downloads
     progress_bar = st.progress(0)
     status_text = st.empty()
     
@@ -1263,6 +1477,11 @@ def run_historical_backfill_fast(universe_df, config, start_date, end_date):
     for idx, (_, stock) in enumerate(universe_df.iterrows()):
         ticker = stock['Symbol']
         status_text.text(f"Downloading {ticker} ({idx+1}/{total_stocks})...")
+        
+        # Periodic cleanup every 25 stocks to prevent file descriptor exhaustion
+        if idx > 0 and idx % 25 == 0:
+            cleanup_yfinance_connections()
+            time.sleep(0.1)  # Small delay to allow resources to be released
         
         try:
             ticker_yf = f"{ticker}.NS"
@@ -1274,14 +1493,26 @@ def run_historical_backfill_fast(universe_df, config, start_date, end_date):
                 # Calculate indicators once
                 df = calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200)
                 stock_data_cache[ticker] = df
-        except:
-            pass
+            else:
+                failed_stocks.append({'Ticker': ticker, 'Company': stock.get('Company Name', 'N/A'), 'Reason': '❌ No data available'})
+        except Exception as e:
+            failed_stocks.append({'Ticker': ticker, 'Company': stock.get('Company Name', 'N/A'), 'Reason': f'🛑 Error: {str(e)[:50]}'})
         
         progress_bar.progress((idx + 1) / total_stocks)
+    
+    # Cleanup after all downloads
+    cleanup_yfinance_connections()
     
     progress_bar.empty()
     status_text.empty()
     st.success(f"✅ Downloaded {len(stock_data_cache)}/{total_stocks} stocks")
+    
+    # Display failed stocks if any
+    if failed_stocks:
+        with st.expander(f"⚠️ Failed to Download: {len(failed_stocks)} stocks (click to view)", expanded=False):
+            failed_df = pd.DataFrame(failed_stocks)
+            st.dataframe(failed_df, use_container_width=True, hide_index=True)
+            st.caption("💡 These stocks couldn't be downloaded. You may want to check them manually.")
     
     # ===== STEP 2: Extract scanner results for each date =====
     st.markdown("### 🔍 Step 2: Extracting scanner results for each date")
@@ -1679,9 +1910,15 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
     
     # Pre-download all stock data
     stock_data_cache = {}
+    failed_stocks = []  # Track failed downloads
     progress_bar = st.progress(0)
     
     for idx, ticker in enumerate(unique_tickers):
+        # Periodic cleanup every 25 stocks to prevent file descriptor exhaustion
+        if idx > 0 and idx % 25 == 0:
+            cleanup_yfinance_connections()
+            time.sleep(0.1)
+        
         try:
             ticker_yf = f"{ticker}.NS"
             df = yf.download(ticker_yf, start=download_start, end=download_end, progress=False)
@@ -1692,13 +1929,25 @@ def analyze_scanner_strategy(start_date, end_date, score_threshold, exit_strateg
                 # Calculate indicators once
                 df = calculate_technicals(df, rsi_period=14, sma_short=50, sma_long=200)
                 stock_data_cache[ticker] = df
-        except:
-            pass  # Skip stocks with download errors
+            else:
+                failed_stocks.append({'Ticker': ticker, 'Reason': '❌ No data available'})
+        except Exception as e:
+            failed_stocks.append({'Ticker': ticker, 'Reason': f'🛑 Error: {str(e)[:50]}'})
         
         progress_bar.progress((idx + 1) / len(unique_tickers))
     
+    # Cleanup after all downloads
+    cleanup_yfinance_connections()
+    
     progress_bar.empty()
     st.success(f"✅ Downloaded {len(stock_data_cache)}/{len(unique_tickers)} stocks successfully")
+    
+    # Display failed stocks if any
+    if failed_stocks:
+        with st.expander(f"⚠️ Failed to Download: {len(failed_stocks)} stocks (click to view)", expanded=False):
+            failed_df = pd.DataFrame(failed_stocks)
+            st.dataframe(failed_df, use_container_width=True, hide_index=True)
+            st.caption("💡 These stocks couldn't be fetched for backtesting.")
     
     # ===== Process trades using cached data =====
     trades = []
@@ -2126,8 +2375,12 @@ def run_backtest(ticker, duration_years, config):
         chart_df = df[['Close', 'Supertrend']].dropna()
         st.line_chart(chart_df)
         
+        # Cleanup after backtest
+        cleanup_yfinance_connections()
+        
     except Exception as e:
         st.error(f"❌ Backtest error: {e}")
+        cleanup_yfinance_connections()
 
 # ==================== SMART SEARCH ====================
 
@@ -2144,6 +2397,455 @@ def smart_search(universe_df, query):
         return []
     
     return matches[['Company Name', 'Symbol']].head(10)
+
+# ==================== PORTFOLIO BACKTEST ====================
+
+def calculate_supertrend_custom(high, low, close, period=21, multiplier=2.5):
+    """
+    Calculate Supertrend with custom parameters for portfolio backtest
+    """
+    # ATR calculation
+    tr1 = high - low
+    tr2 = abs(high - close.shift())
+    tr3 = abs(low - close.shift())
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    atr = tr.rolling(window=period).mean()
+    
+    # Basic bands
+    hl_avg = (high + low) / 2
+    upper_basic_band = hl_avg + (multiplier * atr)
+    lower_basic_band = hl_avg - (multiplier * atr)
+    
+    # Initialize final bands
+    final_upper_band = pd.Series(index=close.index, dtype=float)
+    final_lower_band = pd.Series(index=close.index, dtype=float)
+    supertrend = pd.Series(index=close.index, dtype=float)
+    direction = pd.Series(index=close.index, dtype=float)
+    
+    for i in range(period, len(close)):
+        if i == period:
+            final_upper_band.iloc[i] = upper_basic_band.iloc[i]
+        else:
+            if upper_basic_band.iloc[i] < final_upper_band.iloc[i-1] or close.iloc[i-1] > final_upper_band.iloc[i-1]:
+                final_upper_band.iloc[i] = upper_basic_band.iloc[i]
+            else:
+                final_upper_band.iloc[i] = final_upper_band.iloc[i-1]
+        
+        if i == period:
+            final_lower_band.iloc[i] = lower_basic_band.iloc[i]
+        else:
+            if lower_basic_band.iloc[i] > final_lower_band.iloc[i-1] or close.iloc[i-1] < final_lower_band.iloc[i-1]:
+                final_lower_band.iloc[i] = lower_basic_band.iloc[i]
+            else:
+                final_lower_band.iloc[i] = final_lower_band.iloc[i-1]
+        
+        if i == period:
+            if close.iloc[i] <= final_upper_band.iloc[i]:
+                supertrend.iloc[i] = final_upper_band.iloc[i]
+                direction.iloc[i] = -1
+            else:
+                supertrend.iloc[i] = final_lower_band.iloc[i]
+                direction.iloc[i] = 1
+        else:
+            if supertrend.iloc[i-1] == final_upper_band.iloc[i-1]:
+                if close.iloc[i] <= final_upper_band.iloc[i]:
+                    supertrend.iloc[i] = final_upper_band.iloc[i]
+                    direction.iloc[i] = -1
+                else:
+                    supertrend.iloc[i] = final_lower_band.iloc[i]
+                    direction.iloc[i] = 1
+            else:
+                if close.iloc[i] >= final_lower_band.iloc[i]:
+                    supertrend.iloc[i] = final_lower_band.iloc[i]
+                    direction.iloc[i] = 1
+                else:
+                    supertrend.iloc[i] = final_upper_band.iloc[i]
+                    direction.iloc[i] = -1
+    
+    return supertrend, direction
+
+
+def run_portfolio_backtest(start_date, end_date, min_final_score=70, rebalance_days=21,
+                           sl_type='supertrend', sl_pct=4.0, max_drawdown_pct=15.0,
+                           starting_capital=1000000, max_positions=10):
+    """
+    Portfolio-level backtest based on Final Score with multiple stop-loss strategies.
+    
+    Args:
+        start_date: Backtest start date (YYYY-MM-DD)
+        end_date: Backtest end date (YYYY-MM-DD)
+        min_final_score: Minimum Final Score threshold to enter position (0-100)
+        rebalance_days: Days between portfolio rebalancing
+        sl_type: Stop-loss type - 'supertrend', 'sma21', 'fixed'
+        sl_pct: Fixed stop-loss percentage (used when sl_type='fixed')
+        max_drawdown_pct: Max portfolio drawdown before exiting all positions
+        starting_capital: Initial capital in ₹
+        max_positions: Maximum number of positions to hold
+    
+    Returns:
+        dict with trades list, summary metrics, and equity curve
+    """
+    
+    # Load historical scanner results
+    results = db_manager.db.get_scanner_history(start_date=start_date, end_date=end_date)
+    
+    if results.empty:
+        return {'trades': [], 'summary': {}, 'equity_curve': [], 'error': 'No historical scanner data found for this date range.'}
+    
+    # Check if final_score column exists
+    if 'final_score' not in results.columns:
+        return {'trades': [], 'summary': {}, 'equity_curve': [], 'error': 'Final Score not available in historical data. Run scanner with risk metrics enabled.'}
+    
+    # Filter to get stocks with valid Final Score
+    results = results[results['final_score'].notna()].copy()
+    results['final_score'] = pd.to_numeric(results['final_score'], errors='coerce')
+    results = results[results['final_score'] >= min_final_score]
+    
+    if results.empty:
+        return {'trades': [], 'summary': {}, 'equity_curve': [], 'error': f'No stocks found with Final Score >= {min_final_score}'}
+    
+    # Get unique tickers
+    unique_tickers = results['ticker'].unique()
+    st.info(f"📥 Pre-downloading data for {len(unique_tickers)} stocks...")
+    
+    # Download all stock data
+    download_start = pd.to_datetime(start_date) - pd.Timedelta(days=50)  # Extra for indicators
+    download_end = pd.to_datetime(end_date) + pd.Timedelta(days=5)
+    
+    stock_data_cache = {}
+    failed_stocks = []
+    progress_bar = st.progress(0)
+    
+    for idx, ticker in enumerate(unique_tickers):
+        if idx > 0 and idx % 25 == 0:
+            cleanup_yfinance_connections()
+            time.sleep(0.1)
+        
+        try:
+            ticker_yf = f"{ticker}.NS"
+            df = yf.download(ticker_yf, start=download_start, end=download_end, progress=False)
+            
+            if not df.empty:
+                df = flatten_multiindex_columns(df)
+                df.index = pd.to_datetime(df.index)
+                
+                # Calculate indicators based on sl_type
+                if sl_type == 'supertrend':
+                    st_line, st_dir = calculate_supertrend_custom(
+                        df['High'], df['Low'], df['Close'], 
+                        period=21, multiplier=2.5
+                    )
+                    df['ST_Direction'] = st_dir
+                
+                if sl_type == 'sma21':
+                    df['SMA_21'] = df['Close'].rolling(window=21).mean()
+                
+                stock_data_cache[ticker] = df
+            else:
+                failed_stocks.append(ticker)
+        except Exception as e:
+            failed_stocks.append(ticker)
+        
+        progress_bar.progress((idx + 1) / len(unique_tickers))
+    
+    cleanup_yfinance_connections()
+    progress_bar.empty()
+    st.success(f"✅ Downloaded {len(stock_data_cache)}/{len(unique_tickers)} stocks")
+    
+    # ===== SIMULATION =====
+    trades = []
+    equity_curve = []
+    
+    current_capital = starting_capital
+    peak_capital = starting_capital
+    positions = {}  # {ticker: {entry_date, entry_price, shares, allocated}}
+    
+    # Get all business days in range
+    all_dates = pd.bdate_range(start=start_date, end=end_date)
+    
+    # Track rebalance dates
+    last_rebalance_date = None
+    
+    st.markdown("### 🔄 Running Simulation...")
+    sim_progress = st.progress(0)
+    
+    for day_idx, current_date in enumerate(all_dates):
+        current_date_str = current_date.strftime('%Y-%m-%d')
+        
+        # ===== CHECK MAX DRAWDOWN =====
+        if current_capital < peak_capital * (1 - max_drawdown_pct / 100):
+            # Exit all positions due to max drawdown
+            for ticker, pos in list(positions.items()):
+                if ticker in stock_data_cache:
+                    df = stock_data_cache[ticker]
+                    if current_date in df.index:
+                        exit_price = df.loc[current_date, 'Close']
+                        pnl_amount = (exit_price - pos['entry_price']) * pos['shares']
+                        pnl_pct = ((exit_price - pos['entry_price']) / pos['entry_price']) * 100
+                        days_held = (current_date - pd.to_datetime(pos['entry_date'])).days
+                        
+                        trades.append({
+                            'ticker': ticker,
+                            'company': pos.get('company', ''),
+                            'entry_date': pos['entry_date'],
+                            'entry_price': pos['entry_price'],
+                            'entry_score': pos.get('entry_score', 0),
+                            'allocated': pos['allocated'],
+                            'shares': pos['shares'],
+                            'exit_date': current_date_str,
+                            'exit_price': exit_price,
+                            'exit_reason': f'Max Drawdown ({max_drawdown_pct}%)',
+                            'pnl_amount': pnl_amount,
+                            'pnl_pct': pnl_pct,
+                            'days_held': days_held
+                        })
+                        
+                        current_capital += pos['allocated'] + pnl_amount
+            
+            positions = {}
+            equity_curve.append({'date': current_date_str, 'equity': current_capital})
+            continue
+        
+        # ===== CHECK STOP-LOSS FOR EACH POSITION =====
+        for ticker, pos in list(positions.items()):
+            if ticker not in stock_data_cache:
+                continue
+            
+            df = stock_data_cache[ticker]
+            if current_date not in df.index:
+                continue
+            
+            current_price = df.loc[current_date, 'Close']
+            should_exit = False
+            exit_reason = ''
+            
+            # Check stop-loss based on type
+            if sl_type == 'supertrend':
+                if 'ST_Direction' in df.columns:
+                    prev_date_idx = df.index.get_loc(current_date) - 1
+                    if prev_date_idx >= 0:
+                        prev_dir = df.iloc[prev_date_idx]['ST_Direction']
+                        curr_dir = df.loc[current_date, 'ST_Direction']
+                        if pd.notna(prev_dir) and pd.notna(curr_dir):
+                            if prev_dir == 1 and curr_dir == -1:
+                                should_exit = True
+                                exit_reason = 'SL: SuperTrend Flip'
+            
+            elif sl_type == 'sma21':
+                if 'SMA_21' in df.columns:
+                    sma = df.loc[current_date, 'SMA_21']
+                    if pd.notna(sma) and current_price < sma:
+                        should_exit = True
+                        exit_reason = 'SL: SMA 21 Break'
+            
+            elif sl_type == 'fixed':
+                loss_pct = ((current_price - pos['entry_price']) / pos['entry_price']) * 100
+                if loss_pct <= -sl_pct:
+                    should_exit = True
+                    exit_reason = f'SL: Fixed {sl_pct}%'
+            
+            if should_exit:
+                pnl_amount = (current_price - pos['entry_price']) * pos['shares']
+                pnl_pct = ((current_price - pos['entry_price']) / pos['entry_price']) * 100
+                days_held = (current_date - pd.to_datetime(pos['entry_date'])).days
+                
+                trades.append({
+                    'ticker': ticker,
+                    'company': pos.get('company', ''),
+                    'entry_date': pos['entry_date'],
+                    'entry_price': pos['entry_price'],
+                    'entry_score': pos.get('entry_score', 0),
+                    'allocated': pos['allocated'],
+                    'shares': pos['shares'],
+                    'exit_date': current_date_str,
+                    'exit_price': current_price,
+                    'exit_reason': exit_reason,
+                    'pnl_amount': pnl_amount,
+                    'pnl_pct': pnl_pct,
+                    'days_held': days_held
+                })
+                
+                current_capital += pos['allocated'] + pnl_amount
+                del positions[ticker]
+        
+        # ===== REBALANCING =====
+        should_rebalance = False
+        if last_rebalance_date is None:
+            should_rebalance = True
+        elif (current_date - last_rebalance_date).days >= rebalance_days:
+            should_rebalance = True
+        
+        if should_rebalance:
+            # Exit all current positions (rebalance)
+            for ticker, pos in list(positions.items()):
+                if ticker not in stock_data_cache:
+                    continue
+                
+                df = stock_data_cache[ticker]
+                if current_date not in df.index:
+                    continue
+                
+                exit_price = df.loc[current_date, 'Close']
+                pnl_amount = (exit_price - pos['entry_price']) * pos['shares']
+                pnl_pct = ((exit_price - pos['entry_price']) / pos['entry_price']) * 100
+                days_held = (current_date - pd.to_datetime(pos['entry_date'])).days
+                
+                trades.append({
+                    'ticker': ticker,
+                    'company': pos.get('company', ''),
+                    'entry_date': pos['entry_date'],
+                    'entry_price': pos['entry_price'],
+                    'entry_score': pos.get('entry_score', 0),
+                    'allocated': pos['allocated'],
+                    'shares': pos['shares'],
+                    'exit_date': current_date_str,
+                    'exit_price': exit_price,
+                    'exit_reason': 'Rebalance',
+                    'pnl_amount': pnl_amount,
+                    'pnl_pct': pnl_pct,
+                    'days_held': days_held
+                })
+                
+                current_capital += pos['allocated'] + pnl_amount
+            
+            positions = {}
+            
+            # Select new stocks based on current date's scanner results
+            day_results = results[results['scan_date'] == current_date_str].copy()
+            
+            if day_results.empty:
+                # Try nearby dates
+                nearby_dates = results[
+                    (pd.to_datetime(results['scan_date']) >= current_date - pd.Timedelta(days=3)) &
+                    (pd.to_datetime(results['scan_date']) <= current_date)
+                ]
+                if not nearby_dates.empty:
+                    day_results = nearby_dates[nearby_dates['scan_date'] == nearby_dates['scan_date'].max()]
+            
+            if not day_results.empty:
+                # Sort by Final Score and take top N
+                day_results = day_results.sort_values('final_score', ascending=False).head(max_positions)
+                
+                # Equal-weight allocation
+                num_stocks = len(day_results)
+                allocation_per_stock = current_capital / num_stocks if num_stocks > 0 else 0
+                
+                for _, row in day_results.iterrows():
+                    ticker = row['ticker']
+                    if ticker not in stock_data_cache:
+                        continue
+                    
+                    df = stock_data_cache[ticker]
+                    if current_date not in df.index:
+                        continue
+                    
+                    entry_price = df.loc[current_date, 'Close']
+                    shares = int(allocation_per_stock / entry_price) if entry_price > 0 else 0
+                    
+                    if shares > 0:
+                        actual_allocation = shares * entry_price
+                        positions[ticker] = {
+                            'entry_date': current_date_str,
+                            'entry_price': entry_price,
+                            'shares': shares,
+                            'allocated': actual_allocation,
+                            'company': row.get('company', ''),
+                            'entry_score': row.get('final_score', 0)
+                        }
+                        current_capital -= actual_allocation
+            
+            last_rebalance_date = current_date
+        
+        # Calculate current portfolio value
+        portfolio_value = current_capital
+        for ticker, pos in positions.items():
+            if ticker in stock_data_cache:
+                df = stock_data_cache[ticker]
+                if current_date in df.index:
+                    current_price = df.loc[current_date, 'Close']
+                    portfolio_value += current_price * pos['shares']
+        
+        equity_curve.append({'date': current_date_str, 'equity': portfolio_value})
+        peak_capital = max(peak_capital, portfolio_value)
+        
+        sim_progress.progress((day_idx + 1) / len(all_dates))
+    
+    sim_progress.empty()
+    
+    # ===== CLOSE REMAINING POSITIONS =====
+    for ticker, pos in positions.items():
+        if ticker in stock_data_cache:
+            df = stock_data_cache[ticker]
+            last_date = df.index[-1]
+            exit_price = df.iloc[-1]['Close']
+            pnl_amount = (exit_price - pos['entry_price']) * pos['shares']
+            pnl_pct = ((exit_price - pos['entry_price']) / pos['entry_price']) * 100
+            days_held = (last_date - pd.to_datetime(pos['entry_date'])).days
+            
+            trades.append({
+                'ticker': ticker,
+                'company': pos.get('company', ''),
+                'entry_date': pos['entry_date'],
+                'entry_price': pos['entry_price'],
+                'entry_score': pos.get('entry_score', 0),
+                'allocated': pos['allocated'],
+                'shares': pos['shares'],
+                'exit_date': last_date.strftime('%Y-%m-%d'),
+                'exit_price': exit_price,
+                'exit_reason': 'End of Backtest',
+                'pnl_amount': pnl_amount,
+                'pnl_pct': pnl_pct,
+                'days_held': days_held
+            })
+    
+    # ===== CALCULATE SUMMARY =====
+    if trades:
+        total_trades = len(trades)
+        winning_trades = sum(1 for t in trades if t['pnl_pct'] > 0)
+        win_rate = (winning_trades / total_trades) * 100 if total_trades > 0 else 0
+        
+        total_pnl = sum(t['pnl_amount'] for t in trades)
+        total_return_pct = (total_pnl / starting_capital) * 100
+        avg_return_pct = sum(t['pnl_pct'] for t in trades) / total_trades
+        avg_days_held = sum(t['days_held'] for t in trades) / total_trades
+        
+        best_trade = max(trades, key=lambda x: x['pnl_pct'])
+        worst_trade = min(trades, key=lambda x: x['pnl_pct'])
+        
+        # Max drawdown
+        equity_df = pd.DataFrame(equity_curve)
+        equity_df['peak'] = equity_df['equity'].cummax()
+        equity_df['drawdown'] = (equity_df['equity'] - equity_df['peak']) / equity_df['peak'] * 100
+        max_dd = equity_df['drawdown'].min()
+        
+        # Exit reason breakdown
+        exit_reasons = {}
+        for t in trades:
+            reason = t['exit_reason']
+            exit_reasons[reason] = exit_reasons.get(reason, 0) + 1
+        
+        summary = {
+            'total_trades': total_trades,
+            'winning_trades': winning_trades,
+            'losing_trades': total_trades - winning_trades,
+            'win_rate': win_rate,
+            'total_pnl': total_pnl,
+            'total_return_pct': total_return_pct,
+            'avg_return_pct': avg_return_pct,
+            'avg_days_held': avg_days_held,
+            'best_trade_pct': best_trade['pnl_pct'],
+            'best_trade_ticker': best_trade['ticker'],
+            'worst_trade_pct': worst_trade['pnl_pct'],
+            'worst_trade_ticker': worst_trade['ticker'],
+            'max_drawdown': max_dd,
+            'final_equity': equity_curve[-1]['equity'] if equity_curve else starting_capital,
+            'exit_reasons': exit_reasons
+        }
+    else:
+        summary = {}
+    
+    return {'trades': trades, 'summary': summary, 'equity_curve': equity_curve}
+
 
 # ==================== MAIN APP ====================
 
@@ -2205,6 +2907,61 @@ def main():
     
     reentry_cooldown = st.sidebar.slider("Re-entry Cooldown (Days)", 1, 10, 3, help="Days to wait before re-entering after exit")
     
+    st.sidebar.markdown("### 📈 Risk-Adjusted Metrics")
+    use_risk_metrics = st.sidebar.checkbox(
+        "Enable Sharpe & Sortino Ratios",
+        value=True,
+        help="Calculate Sharpe/Sortino ratios for GMS scoring"
+    )
+    
+    risk_free_rate = 0.065  # Default
+    sharpe_sortino_period = 126  # Default
+    if use_risk_metrics:
+        risk_free_rate = st.sidebar.slider(
+            "Risk-Free Rate (% Annual)",
+            min_value=4.0, max_value=10.0, value=6.5, step=0.25,
+            help="India 10Y G-Sec yield (default 6.5%)"
+        ) / 100
+        
+        # Sharpe/Sortino period selector
+        period_options = {
+            "55 days (~2.5 months)": 55,
+            "126 days (6 months) ✓": 126,
+            "252 days (1 year)": 252
+        }
+        selected_period = st.sidebar.selectbox(
+            "Sharpe/Sortino Period",
+            options=list(period_options.keys()),
+            index=1,  # Default to 126 days
+            help="Number of trading days used to calculate Sharpe and Sortino ratios"
+        )
+        sharpe_sortino_period = period_options[selected_period]
+        
+        # GMS Formula Info Box
+        st.sidebar.info(f"""
+        📐 **GMS Formula:**
+        ```
+        GMS = ((RS₅₅ + RS₁₀₅) / 2) × (Sharpe + Sortino)
+        ```
+        
+        📊 **Sharpe/Sortino Period:** {sharpe_sortino_period} days
+        
+        📊 **Final Score Formula:**
+        ```
+        Final Score = (RS55ᵣₐₙₖ × 0.25) + (RS105ᵣₐₙₖ × 0.25) 
+                    + (Sortinoᵣₐₙₖ × 0.35) + (Sharpeᵣₐₙₖ × 0.15)
+        ```
+        *Ranks are percentile (0-100)*
+        
+        ---
+        
+        🎯 **Indian Market Targets:**
+        - **Final Score:** > 80 (Top 20%)
+        - **Sortino Ratio:** > 2.0 *(Essential)*
+        - **Sharpe Ratio:** > 1.2
+        - **RS₅₅ & RS₁₀₅:** > 0 (Outperforming Nifty)
+        """)
+    
     # Store config
     config = {
         'rsi_period': rsi_period,
@@ -2218,7 +2975,10 @@ def main():
         'rs_105_threshold': rs_105_threshold,
         'rs_55_threshold': rs_55_threshold,
         'entry_mode': entry_mode,
-        'reentry_cooldown': reentry_cooldown
+        'reentry_cooldown': reentry_cooldown,
+        'use_risk_metrics': use_risk_metrics,
+        'risk_free_rate': risk_free_rate,
+        'sharpe_sortino_period': sharpe_sortino_period
     }
     
     st.sidebar.markdown("---")
@@ -2238,7 +2998,14 @@ def main():
     display_fii_dii_data()
     
     # ==================== TABS ====================
-    tab1, tab2, tab3, tab4 = st.tabs(["🔎 The Scanner", "🧪 Backtest Lab", "📁 Historical Reports", "📊 My Positions"])
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+        "🔎 The Scanner", 
+        "🔍 Stock Lookup", 
+        "🧪 Backtest Lab", 
+        "📊 Portfolio Backtest",
+        "📁 Historical Reports", 
+        "📊 My Positions"
+    ])
     
     # TAB 1: SCANNER
     with tab1:
@@ -2290,8 +3057,304 @@ def main():
                     mime="text/csv"
                 )
     
-    # TAB 2: BACKTEST LAB
+    # TAB 2: STOCK LOOKUP
     with tab2:
+        st.header("🔍 Individual Stock Lookup")
+        st.markdown("""
+        Enter any stock ticker to get the **same detailed metrics** calculated by the scanner:
+        - Relative Strength (RS 55, RS 105, RS Sector)
+        - Risk-Adjusted Metrics (Sharpe Ratio, Sortino Ratio)
+        - Grand Master Score (GMS) & Final Score
+        """)
+        
+        col1, col2 = st.columns([2, 1])
+        
+        with col1:
+            lookup_ticker = st.text_input(
+                "📌 Enter Stock Ticker (without .NS)",
+                placeholder="e.g., TCS, INFY, RELIANCE, HDFCBANK",
+                key="stock_lookup_ticker"
+            )
+        
+        with col2:
+            lookup_period = st.selectbox(
+                "Data Period",
+                ["1y", "6mo", "2y"],
+                index=0,
+                help="How much historical data to fetch"
+            )
+        
+        if st.button("🔍 Analyze Stock", type="primary", key="analyze_stock_btn"):
+            if not lookup_ticker:
+                st.warning("⚠️ Please enter a ticker symbol")
+            else:
+                with st.spinner(f"📊 Analyzing {lookup_ticker.upper()}..."):
+                    try:
+                        ticker_yf = f"{lookup_ticker.upper().strip()}.NS"
+                        
+                        # Download stock data
+                        stock_df = yf.download(ticker_yf, period=lookup_period, auto_adjust=True, progress=False)
+                        
+                        if stock_df.empty:
+                            st.error(f"❌ No data found for {lookup_ticker.upper()}. Check if the ticker is valid on NSE.")
+                        else:
+                            stock_df = flatten_multiindex_columns(stock_df)
+                            
+                            # Calculate technicals
+                            stock_df = calculate_technicals(stock_df, rsi_period=14, sma_short=50, sma_long=200)
+                            
+                            # Download Nifty for RS calculation
+                            nifty_df = yf.download('^NSEI', period=lookup_period, auto_adjust=True, progress=False)
+                            nifty_df = flatten_multiindex_columns(nifty_df)
+                            
+                            latest = stock_df.iloc[-1]
+                            current_price = latest['Close']
+                            rsi = latest.get('RSI', None)
+                            sma_50 = latest.get('SMA_50', None)
+                            sma_200 = latest.get('SMA_200', None)
+                            supertrend_dir = latest.get('Supertrend_Direction', 0)
+                            
+                            # Calculate RS metrics
+                            rs_105 = calculate_relative_strength(stock_df, nifty_df, period=105)
+                            rs_55 = calculate_relative_strength(stock_df, nifty_df, period=55)
+                            
+                            # Calculate risk-adjusted metrics
+                            sharpe = calculate_sharpe_ratio(stock_df, period=config.get('sharpe_sortino_period', 126), risk_free_rate=config.get('risk_free_rate', 0.065))
+                            sortino = calculate_sortino_ratio(stock_df, period=config.get('sharpe_sortino_period', 126), risk_free_rate=config.get('risk_free_rate', 0.065))
+                            gms = calculate_gms_score(rs_55, rs_105, sharpe, sortino)
+                            
+                            # Try to get sector RS
+                            rs_sector = None
+                            try:
+                                # Get industry from universe
+                                stock_info = universe_df[universe_df['Symbol'] == lookup_ticker.upper().strip()]
+                                if not stock_info.empty:
+                                    industry = stock_info.iloc[0].get('Industry', 'Unknown')
+                                    sector_index = get_sector_index(industry)
+                                    sector_df = yf.download(sector_index, period='6mo', auto_adjust=True, progress=False)
+                                    if not sector_df.empty:
+                                        sector_df = flatten_multiindex_columns(sector_df)
+                                        rs_sector = calculate_relative_strength(stock_df, sector_df, period=55)
+                            except:
+                                pass
+                            
+                            # ===== DISPLAY RESULTS =====
+                            st.success(f"✅ Analysis complete for **{lookup_ticker.upper()}**")
+                            
+                            # Price & Trend Section
+                            st.markdown("### 📈 Price & Trend")
+                            col1, col2, col3, col4 = st.columns(4)
+                            
+                            with col1:
+                                st.metric("Current Price", f"₹{current_price:.2f}")
+                            
+                            with col2:
+                                if rsi:
+                                    rsi_status = "🟢" if rsi > 60 else ("🟡" if rsi > 40 else "🔴")
+                                    st.metric("RSI (14)", f"{rsi_status} {rsi:.1f}")
+                                else:
+                                    st.metric("RSI (14)", "N/A")
+                            
+                            with col3:
+                                if sma_50:
+                                    above_50 = "✅" if current_price > sma_50 else "❌"
+                                    st.metric("vs SMA 50", f"{above_50} {current_price - sma_50:+.2f}")
+                                else:
+                                    st.metric("vs SMA 50", "N/A")
+                            
+                            with col4:
+                                if sma_200:
+                                    above_200 = "✅" if current_price > sma_200 else "❌"
+                                    st.metric("vs SMA 200", f"{above_200} {current_price - sma_200:+.2f}")
+                                else:
+                                    st.metric("vs SMA 200", "N/A")
+                            
+                            # Relative Strength Section
+                            st.markdown("### 💪 Relative Strength (vs Nifty 50)")
+                            col1, col2, col3 = st.columns(3)
+                            
+                            with col1:
+                                if rs_55 is not None:
+                                    rs55_emoji = "🟢" if rs_55 > 3 else ("🟡" if rs_55 > 0 else "🔴")
+                                    st.metric("RS (55 days)", f"{rs55_emoji} {rs_55:.2f}%")
+                                else:
+                                    st.metric("RS (55 days)", "N/A")
+                            
+                            with col2:
+                                if rs_105 is not None:
+                                    rs105_emoji = "🟢" if rs_105 > 5 else ("🟡" if rs_105 > 0 else "🔴")
+                                    st.metric("RS (105 days)", f"{rs105_emoji} {rs_105:.2f}%")
+                                else:
+                                    st.metric("RS (105 days)", "N/A")
+                            
+                            with col3:
+                                if rs_sector is not None:
+                                    rssec_emoji = "🟢" if rs_sector > 3 else ("🟡" if rs_sector > 0 else "🔴")
+                                    st.metric("RS (vs Sector)", f"{rssec_emoji} {rs_sector:.2f}%")
+                                else:
+                                    st.metric("RS (vs Sector)", "N/A")
+                            
+                            # Risk-Adjusted Metrics Section
+                            st.markdown("### 📊 Risk-Adjusted Metrics")
+                            col1, col2, col3, col4 = st.columns(4)
+                            
+                            with col1:
+                                if sharpe is not None:
+                                    sharpe_emoji = "🟢" if sharpe > 1 else ("🟡" if sharpe > 0 else "🔴")
+                                    st.metric("Sharpe Ratio", f"{sharpe_emoji} {sharpe:.2f}")
+                                else:
+                                    st.metric("Sharpe Ratio", "N/A")
+                            
+                            with col2:
+                                if sortino is not None:
+                                    sortino_emoji = "🟢" if sortino > 1.5 else ("🟡" if sortino > 0 else "🔴")
+                                    st.metric("Sortino Ratio", f"{sortino_emoji} {sortino:.2f}")
+                                else:
+                                    st.metric("Sortino Ratio", "N/A")
+                            
+                            with col3:
+                                if gms is not None:
+                                    gms_emoji = "🟢" if gms > 10 else ("🟡" if gms > 0 else "🔴")
+                                    st.metric("GMS Score", f"{gms_emoji} {gms:.2f}")
+                                else:
+                                    st.metric("GMS Score", "N/A")
+                            
+                            # Calculate Final Score (simulated percentile based on thresholds)
+                            # Real Final Score needs comparison to all stocks, so we simulate using benchmarks
+                            with col4:
+                                final_score = None
+                                if rs_55 is not None and rs_105 is not None and sharpe is not None and sortino is not None:
+                                    # Simulate percentile ranks based on typical market distributions
+                                    # RS55: good stocks typically 0-15%, so normalize to 0-100
+                                    rs55_score = min(100, max(0, (rs_55 + 5) * 5))  # -5% to 15% → 0 to 100
+                                    rs105_score = min(100, max(0, (rs_105 + 5) * 4))  # -5% to 20% → 0 to 100
+                                    sharpe_score = min(100, max(0, (sharpe + 1) * 33))  # -1 to 2 → 0 to 100
+                                    sortino_score = min(100, max(0, (sortino + 1) * 25))  # -1 to 3 → 0 to 100
+                                    
+                                    # Apply the formula: (RS55 × 0.25) + (RS105 × 0.25) + (Sortino × 0.35) + (Sharpe × 0.15)
+                                    final_score = (
+                                        rs55_score * 0.25 +
+                                        rs105_score * 0.25 +
+                                        sortino_score * 0.35 +
+                                        sharpe_score * 0.15
+                                    )
+                                    final_score = round(final_score, 1)
+                                    
+                                    fs_emoji = "🟢" if final_score > 70 else ("🟡" if final_score > 50 else "🔴")
+                                    st.metric("Final Score", f"{fs_emoji} {final_score}")
+                                else:
+                                    st.metric("Final Score", "N/A")
+                            
+                            # Final Score Calculation - matches scanner scoring exactly
+                            st.markdown("### 🏆 Scanner Rating")
+                            
+                            # Fetch institutional holdings for scoring
+                            inst_hold_pct = 0
+                            try:
+                                ticker_obj = yf.Ticker(ticker_yf)
+                                info = ticker_obj.info
+                                inst_hold_pct = info.get('heldPercentInstitutions', 0) * 100
+                            except:
+                                pass
+                            
+                            # Calculate score exactly like the scanner (max 10)
+                            score = 0
+                            tags = []
+                            
+                            if rs_105 and rs_105 > 5:
+                                score += 2
+                                tags.append("💪 Strong RS-105")
+                            
+                            if rs_55 and rs_55 > 3:
+                                score += 2
+                                tags.append("⚡ Strong RS-55")
+                            
+                            if rs_sector and rs_sector > 3:
+                                score += 2
+                                tags.append("🎯 Sector Leader")
+                            
+                            if inst_hold_pct > config.get('inst_threshold', 15):
+                                score += 3
+                                tags.append("★ Inst. Favorite")
+                            
+                            if rsi and rsi > 70:
+                                score += 1
+                                tags.append("🔥 Hot Momentum")
+                            
+                            max_score = 10
+                            
+                            col1, col2, col3, col4 = st.columns(4)
+                            
+                            with col1:
+                                st.metric("Scanner Score", f"{score} / {max_score}")
+                            
+                            with col2:
+                                st.metric("Inst. Holdings", f"{inst_hold_pct:.1f}%")
+                            
+                            with col3:
+                                # Trend assessment
+                                trend_score = 0
+                                if current_price > sma_50 if sma_50 else False:
+                                    trend_score += 1
+                                if current_price > sma_200 if sma_200 else False:
+                                    trend_score += 1
+                                if supertrend_dir > 0:
+                                    trend_score += 1
+                                
+                                trend_status = "🟢 BULLISH" if trend_score >= 2 else ("🟡 NEUTRAL" if trend_score == 1 else "🔴 BEARISH")
+                                st.metric("Trend Status", trend_status)
+                            
+                            with col4:
+                                # Overall recommendation
+                                if score >= 7 and trend_score >= 2:
+                                    recommendation = "⭐ STRONG BUY"
+                                elif score >= 5 and trend_score >= 1:
+                                    recommendation = "✅ CONSIDER"
+                                elif score >= 3:
+                                    recommendation = "🟡 WATCH"
+                                else:
+                                    recommendation = "⏳ WEAK"
+                                
+                                st.metric("Recommendation", recommendation)
+                            
+                            # Display tags earned
+                            if tags:
+                                st.markdown(f"**Tags:** {' | '.join(tags)}")
+                            else:
+                                st.markdown("**Tags:** *No qualifying tags*")
+                            
+                            # Summary Table
+                            st.markdown("### 📋 Summary Table")
+                            summary_data = {
+                                'Metric': ['Price', 'RSI (14)', 'SMA 50', 'SMA 200', 'RS (55)', 'RS (105)', 'RS (Sector)', 'Sharpe', 'Sortino', 'GMS', 'Final Score', 'Inst. Holdings', 'Scanner Score'],
+                                'Value': [
+                                    f"₹{current_price:.2f}",
+                                    f"{rsi:.1f}" if rsi else "N/A",
+                                    f"₹{sma_50:.2f}" if sma_50 else "N/A",
+                                    f"₹{sma_200:.2f}" if sma_200 else "N/A",
+                                    f"{rs_55:.2f}%" if rs_55 else "N/A",
+                                    f"{rs_105:.2f}%" if rs_105 else "N/A",
+                                    f"{rs_sector:.2f}%" if rs_sector else "N/A",
+                                    f"{sharpe:.2f}" if sharpe else "N/A",
+                                    f"{sortino:.2f}" if sortino else "N/A",
+                                    f"{gms:.2f}" if gms else "N/A",
+                                    f"{final_score}" if final_score else "N/A",
+                                    f"{inst_hold_pct:.1f}%",
+                                    f"{score} / {max_score}"
+                                ]
+                            }
+                            summary_df = pd.DataFrame(summary_data)
+                            st.dataframe(summary_df, use_container_width=True, hide_index=True)
+                            
+                            # Cleanup after analysis
+                            cleanup_yfinance_connections()
+                            
+                    except Exception as e:
+                        st.error(f"❌ Error analyzing {lookup_ticker}: {str(e)}")
+                        cleanup_yfinance_connections()
+    
+    # TAB 3: BACKTEST LAB (was tab2)
+    with tab3:
         st.header("🧪 Backtest Lab (Adjustable Duration)")
         
         col1, col2 = st.columns([2, 1])
@@ -2325,8 +3388,298 @@ def main():
             else:
                 st.warning("⚠️ Please enter a ticker symbol.")
     
-    # TAB 3: HISTORICAL REPORTS
-    with tab3:
+    # TAB 4: PORTFOLIO BACKTEST (NEW)
+    with tab4:
+        st.header("📊 Portfolio Backtest - Score-Based Strategy")
+        
+        st.markdown("""
+        **Simulate a complete portfolio strategy based on Final Score:**
+        - 📈 **Entry:** Stocks with Final Score >= threshold
+        - 🔄 **Rebalance:** Equal-weight allocation at regular intervals
+        - 🛑 **Stop-Loss:** SuperTrend, SMA 21, or Fixed %
+        - ⚠️ **Max Drawdown:** Exit all positions if portfolio drops too much
+        """)
+        
+        # === DEDICATED BACKFILL FOR FINAL SCORE ===
+        with st.expander("📥 Backfill Historical Data with Final Score", expanded=False):
+            st.markdown("""
+            **Populate scanner data with Final Score for your backtest range.**
+            
+            This runs the scanner with risk metrics enabled (Sharpe, Sortino, Final Score) 
+            for the dates you select. Required before running portfolio backtest.
+            """)
+            
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                bf_start = st.date_input(
+                    "Backfill Start Date",
+                    value=(datetime.now() - timedelta(days=60)).date(),
+                    key="pf_bf_start"
+                )
+            
+            with col2:
+                bf_end = st.date_input(
+                    "Backfill End Date",
+                    value=datetime.now().date(),
+                    key="pf_bf_end"
+                )
+            
+            # Quick range buttons
+            st.markdown("**Quick Ranges:**")
+            qcol1, qcol2, qcol3, qcol4 = st.columns(4)
+            with qcol1:
+                if st.button("30 Days", key="pf_bf_30"):
+                    st.session_state['pf_bf_start'] = (datetime.now() - timedelta(days=30)).date()
+                    st.session_state['pf_bf_end'] = datetime.now().date()
+            with qcol2:
+                if st.button("60 Days", key="pf_bf_60"):
+                    st.session_state['pf_bf_start'] = (datetime.now() - timedelta(days=60)).date()
+                    st.session_state['pf_bf_end'] = datetime.now().date()
+            with qcol3:
+                if st.button("90 Days", key="pf_bf_90"):
+                    st.session_state['pf_bf_start'] = (datetime.now() - timedelta(days=90)).date()
+                    st.session_state['pf_bf_end'] = datetime.now().date()
+            with qcol4:
+                if st.button("180 Days", key="pf_bf_180"):
+                    st.session_state['pf_bf_start'] = (datetime.now() - timedelta(days=180)).date()
+                    st.session_state['pf_bf_end'] = datetime.now().date()
+            
+            st.markdown("---")
+            
+            if st.button("🔄 Run Backfill with Final Score", type="primary", key="run_pf_backfill"):
+                # Force risk metrics on for this backfill
+                backfill_config = config.copy()
+                backfill_config['use_risk_metrics'] = True
+                
+                start_str = bf_start.strftime('%Y-%m-%d')
+                end_str = bf_end.strftime('%Y-%m-%d')
+                
+                st.info(f"📊 Running backfill from {start_str} to {end_str} with Final Score enabled...")
+                
+                try:
+                    # Use legacy backfill which calls full scanner with Sharpe/Sortino/Final Score
+                    summary = run_historical_backfill(
+                        universe_df=universe_df,
+                        config=backfill_config,
+                        start_date=start_str,
+                        end_date=end_str
+                    )
+                    
+                    if summary:
+                        st.success(f"""
+                        ✅ **Backfill Complete!**
+                        - Dates processed: {summary.get('dates_processed', 'N/A')}
+                        - Results saved: {summary.get('total_results_saved', 'N/A')}
+                        
+                        You can now run the Portfolio Backtest for this date range.
+                        """)
+                    else:
+                        st.success("✅ Backfill complete!")
+                except Exception as e:
+                    st.error(f"❌ Backfill error: {str(e)}")
+            
+            st.info("💡 **Tip:** Backfill takes ~10-15 minutes for 90 days. Check the 'Historical Reports' tab to verify data.")
+        
+        st.markdown("---")
+        
+        # === CONFIGURATION ===
+        st.subheader("⚙️ Backtest Configuration")
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            pf_start_date = st.date_input(
+                "Start Date",
+                value=(datetime.now() - timedelta(days=90)).date(),
+                key="pf_start_date",
+                help="Backtest start date"
+            )
+            
+            pf_min_score = st.slider(
+                "Minimum Final Score",
+                min_value=30, max_value=95, value=50, step=5,
+                help="Only buy stocks with Final Score >= this value"
+            )
+            
+            pf_rebalance_days = st.selectbox(
+                "Rebalance Period (Days)",
+                options=[7, 14, 21, 30, 60],
+                index=2,
+                help="How often to sell all positions and reselect stocks"
+            )
+            
+            pf_starting_capital = st.number_input(
+                "Starting Capital (₹)",
+                min_value=100000, max_value=100000000, value=1000000, step=100000,
+                help="Initial investment amount"
+            )
+        
+        with col2:
+            pf_end_date = st.date_input(
+                "End Date",
+                value=datetime.now().date(),
+                key="pf_end_date",
+                help="Backtest end date"
+            )
+            
+            pf_sl_type = st.selectbox(
+                "Stop-Loss Strategy",
+                options=[
+                    ("SuperTrend (21, 2.5)", "supertrend"),
+                    ("SMA 21 Break", "sma21"),
+                    ("Fixed Percentage", "fixed")
+                ],
+                format_func=lambda x: x[0],
+                help="Exit strategy when price falls"
+            )
+            
+            pf_sl_pct = 4.0
+            if pf_sl_type[1] == "fixed":
+                pf_sl_pct = st.slider(
+                    "Fixed Stop-Loss %",
+                    min_value=2.0, max_value=8.0, value=4.0, step=0.5,
+                    help="Exit if price drops this much from entry"
+                )
+            
+            pf_max_drawdown = st.slider(
+                "Max Portfolio Drawdown %",
+                min_value=5, max_value=30, value=15, step=5,
+                help="Exit ALL positions if portfolio drops this much from peak"
+            )
+            
+            pf_max_positions = st.slider(
+                "Max Positions",
+                min_value=5, max_value=25, value=10, step=1,
+                help="Maximum number of stocks to hold at once"
+            )
+        
+        st.markdown("---")
+        
+        # === RUN BUTTON ===
+        if st.button("🚀 Run Portfolio Backtest", type="primary", key="run_pf_backtest"):
+            start_str = pf_start_date.strftime('%Y-%m-%d')
+            end_str = pf_end_date.strftime('%Y-%m-%d')
+            
+            with st.spinner("Running portfolio simulation..."):
+                result = run_portfolio_backtest(
+                    start_date=start_str,
+                    end_date=end_str,
+                    min_final_score=pf_min_score,
+                    rebalance_days=pf_rebalance_days,
+                    sl_type=pf_sl_type[1],
+                    sl_pct=pf_sl_pct,
+                    max_drawdown_pct=pf_max_drawdown,
+                    starting_capital=pf_starting_capital,
+                    max_positions=pf_max_positions
+                )
+            
+            # === DISPLAY RESULTS ===
+            if result.get('error'):
+                st.error(f"❌ {result['error']}")
+            elif result['summary']:
+                summary = result['summary']
+                
+                st.markdown("### 📈 Performance Summary")
+                
+                col1, col2, col3, col4 = st.columns(4)
+                
+                with col1:
+                    st.metric("Total Trades", summary['total_trades'])
+                    st.metric("Winning", f"{summary['winning_trades']} ({summary['win_rate']:.1f}%)")
+                
+                with col2:
+                    total_return_color = "normal" if summary['total_return_pct'] >= 0 else "inverse"
+                    st.metric(
+                        "Total Return", 
+                        f"₹{summary['total_pnl']:,.0f}",
+                        f"{summary['total_return_pct']:+.2f}%"
+                    )
+                    st.metric("Final Equity", f"₹{summary['final_equity']:,.0f}")
+                
+                with col3:
+                    st.metric("Avg Return/Trade", f"{summary['avg_return_pct']:+.2f}%")
+                    st.metric("Avg Days Held", f"{summary['avg_days_held']:.1f}")
+                
+                with col4:
+                    st.metric("Max Drawdown", f"{summary['max_drawdown']:.1f}%")
+                    st.metric("Best Trade", f"{summary['best_trade_ticker']} ({summary['best_trade_pct']:+.1f}%)")
+                
+                st.markdown("---")
+                
+                # === EQUITY CURVE ===
+                st.markdown("### 📊 Equity Curve")
+                if result['equity_curve']:
+                    equity_df = pd.DataFrame(result['equity_curve'])
+                    equity_df['date'] = pd.to_datetime(equity_df['date'])
+                    equity_df = equity_df.set_index('date')
+                    st.line_chart(equity_df['equity'], height=300)
+                
+                st.markdown("---")
+                
+                # === EXIT REASONS BREAKDOWN ===
+                st.markdown("### 🔍 Exit Reasons Breakdown")
+                if summary.get('exit_reasons'):
+                    reasons_df = pd.DataFrame([
+                        {'Reason': k, 'Count': v, 'Percentage': f"{v/summary['total_trades']*100:.1f}%"}
+                        for k, v in summary['exit_reasons'].items()
+                    ])
+                    reasons_df = reasons_df.sort_values('Count', ascending=False)
+                    st.dataframe(reasons_df, use_container_width=True, hide_index=True)
+                
+                st.markdown("---")
+                
+                # === DETAILED TRADE LOG ===
+                st.markdown("### 📋 Detailed Trade Log")
+                if result['trades']:
+                    trades_df = pd.DataFrame(result['trades'])
+                    
+                    # Format columns
+                    trades_df['entry_price'] = trades_df['entry_price'].apply(lambda x: f"₹{x:.2f}")
+                    trades_df['exit_price'] = trades_df['exit_price'].apply(lambda x: f"₹{x:.2f}")
+                    trades_df['allocated'] = trades_df['allocated'].apply(lambda x: f"₹{x:,.0f}")
+                    trades_df['pnl_amount'] = trades_df['pnl_amount'].apply(lambda x: f"₹{x:+,.0f}")
+                    trades_df['pnl_pct'] = trades_df['pnl_pct'].apply(lambda x: f"{x:+.2f}%")
+                    trades_df['entry_score'] = trades_df['entry_score'].apply(lambda x: f"{x:.1f}")
+                    
+                    # Rename columns for display
+                    display_cols = {
+                        'ticker': 'Ticker',
+                        'company': 'Company',
+                        'entry_date': 'Entry Date',
+                        'entry_price': 'Entry Price',
+                        'entry_score': 'Score',
+                        'allocated': 'Allocated',
+                        'shares': 'Shares',
+                        'exit_date': 'Exit Date',
+                        'exit_price': 'Exit Price',
+                        'exit_reason': 'Exit Reason',
+                        'pnl_amount': 'P&L ₹',
+                        'pnl_pct': 'P&L %',
+                        'days_held': 'Days'
+                    }
+                    trades_df = trades_df.rename(columns=display_cols)
+                    
+                    st.dataframe(
+                        trades_df[[v for v in display_cols.values() if v in trades_df.columns]],
+                        use_container_width=True,
+                        height=400
+                    )
+                    
+                    # Export option
+                    export_df = pd.DataFrame(result['trades'])
+                    csv = export_df.to_csv(index=False)
+                    st.download_button(
+                        label="📥 Download Trade Log as CSV",
+                        data=csv,
+                        file_name=f"portfolio_backtest_{start_str}_{end_str}.csv",
+                        mime="text/csv"
+                    )
+            else:
+                st.warning("⚠️ No trades were generated. Try adjusting parameters or check if historical data exists.")
+    
+    # TAB 5: HISTORICAL REPORTS (was tab4)
+    with tab5:
         st.header("📁 Historical Scanner Reports")
         
         # ===== HISTORICAL BACKFILL SECTION =====
@@ -2875,8 +4228,8 @@ def main():
             else:
                 st.info("No historical data available. Run scanner with auto-save to start tracking!")
     
-    # TAB 4: MY POSITIONS
-    with tab4:
+    # TAB 6: MY POSITIONS
+    with tab6:
         st.header("📊 My Trading Positions")
         
         # ===== ADD NEW POSITION =====
