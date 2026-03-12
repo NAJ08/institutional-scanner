@@ -10,20 +10,20 @@ Your system has Python 3.14, but **Streamlit/Altair don't support it yet**. You 
 
 ### Option 1: Use the run script (EASIEST)
 ```bash
-cd "/Users/nishitjain/antigravity trading"
+cd "/path/to/antigravity-trading"
 ./run.sh
 ```
 
 ### Option 2: Activate venv manually
 ```bash
-cd "/Users/nishitjain/antigravity trading"
+cd "/path/to/antigravity-trading"
 source venv/bin/activate
 streamlit run main.py
 ```
 
 ### Option 3: Run directly with venv python
 ```bash
-cd "/Users/nishitjain/antigravity trading"
+cd "/path/to/antigravity-trading"
 ./venv/bin/streamlit run main.py
 ```
 
@@ -45,7 +45,7 @@ python3 main.py                # ❌ Uses system Python 3.14
 After activation, check:
 ```bash
 which python
-# Should show: /Users/nishitjain/antigravity trading/venv/bin/python
+# Should show: /path/to/antigravity-trading/venv/bin/python
 
 python --version
 # Should show: Python 3.12.x (NOT 3.14)
