@@ -50,3 +50,6 @@ env/
 *.xlsx
 *.json
 *.pkl
+*.db
+*.sqlite
+*.sqlite3
